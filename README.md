@@ -45,6 +45,7 @@ unclosed block, e.g. while an answer streams, stays Markdown).
 
 | egui-mermaid | egui | egui_commonmark |
 |--------------|------|-----------------|
+| 0.1.2        | 0.37 | 0.26            |
 | 0.1          | 0.36 | 0.25            |
 
 ## License

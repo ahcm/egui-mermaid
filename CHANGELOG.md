@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Upgrade egui, eframe and egui_kittest to 0.37, egui_commonmark to 0.26,
+  and refresh transitive dependencies.
+
 ## 0.1.1
 
 - Gantt: `tickInterval` (`1day`, `2week`, `1month`, ... as d3's `every`;
