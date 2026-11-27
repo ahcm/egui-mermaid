@@ -332,7 +332,7 @@ impl Canvas {
                     let (a, b) = (self.at((*from, *y)), self.at((*to, *y)));
                     let d = if *head == Head::None { Vec2::ZERO } else { (b - a).normalized() * 6.0 * self.scale };
                     self.path(&[a, b - d], if *dashed { Line::Dotted } else { Line::Solid }, self.edge());
-                    self.head(a, b, if *head == Head::None { Head::Arrow } else { *head }, self.edge());
+                    self.head(a, b, *head, self.edge());
                     self.text(Pos2::new((a.x + b.x) / 2.0, a.y - 3.0), Align2::CENTER_BOTTOM, text);
                 }
                 Step::Loop { x, y, text, dashed } => {

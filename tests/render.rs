@@ -25,3 +25,26 @@ fn unsupported_kind_is_reported() {
     });
     h.run();
 }
+
+#[test]
+fn sequence_arrowless_messages_draw_no_arrowhead() {
+    fn triangles(shape: &egui::Shape) -> usize {
+        match shape {
+            egui::Shape::Path(p) if p.closed && p.points.len() == 3 => 1,
+            egui::Shape::Vec(v) => v.iter().map(triangles).sum(),
+            _ => 0,
+        }
+    }
+    let count = |source: &str| -> usize {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui_mermaid::diagram(ui, source).unwrap();
+            });
+        });
+        out.textures_delta.clear();
+        out.shapes.iter().map(|s| triangles(&s.shape)).sum()
+    };
+    assert_eq!(count("sequenceDiagram\nA->B: plain\nB-->A: dashed"), 0);
+    assert_eq!(count("sequenceDiagram\nA->>B: arrow\nB-->>A: dashed"), 2);
+}
