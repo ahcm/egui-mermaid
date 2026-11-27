@@ -622,8 +622,9 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
 
 fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
     let n = graph.nodes.len();
-    let across = matches!(direction, "LR" | "RL");
-    let reverse = matches!(direction, "BT" | "RL");
+    let direction = direction.trim().trim_end_matches(';').to_ascii_uppercase();
+    let across = matches!(direction.as_str(), "LR" | "RL");
+    let reverse = matches!(direction.as_str(), "BT" | "RL");
     // Sizes, as (along the ranks, across them).
     let sizes: Vec<(f32, f32)> = graph
         .nodes
@@ -2398,6 +2399,16 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn direction_accepts_lowercase_and_trailing_semicolon() {
+        let lr = flow_of("flowchart lr;\nA --> B");
+        assert!(node(&lr, "A").x < node(&lr, "B").x);
+        let rl = flow_of("graph RL;\nA --> B");
+        assert!(node(&rl, "A").x > node(&rl, "B").x);
+        let bt = flow_of("flowchart\ndirection bt;\nA --> B");
+        assert!(node(&bt, "A").y > node(&bt, "B").y);
     }
 
     #[test]
