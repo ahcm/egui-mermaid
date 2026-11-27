@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Flowcharts: space subgraphs across and between ranks so sibling and nested
+  subgraph boxes and titles do not overlap.
+
 ## 0.1.2
 
 - Upgrade egui, eframe and egui_kittest to 0.37, egui_commonmark to 0.26,

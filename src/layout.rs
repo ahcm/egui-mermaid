@@ -366,7 +366,8 @@ struct Graph {
     nodes: Vec<(String, String, Shape)>,
     /// From, to, label, line, head, both.
     edges: Vec<(usize, usize, String, Line, Head, bool)>,
-    groups: Vec<(String, Vec<usize>)>,
+    /// Title, member nodes, enclosing group index.
+    groups: Vec<(String, Vec<usize>, Option<usize>)>,
 }
 
 impl Graph {
@@ -532,7 +533,8 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
                 (Some(open), true) => label(&raw[open + 1..raw.len() - 1]),
                 _ => label(raw),
             };
-            graph.groups.push((title, Vec::new()));
+            let parent = open.last().copied();
+            graph.groups.push((title, Vec::new(), parent));
             open.push(graph.groups.len() - 1);
             continue;
         }
@@ -734,30 +736,98 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             }
         }
     }
-    // Rank positions; room between ranks for edge labels.
+    // Subgraph padding in (along, cross) coordinates and rank spans.
+    const GROUP_PAD: f32 = 10.0;
+    const GROUP_GAP: f32 = 16.0;
+    let active: Vec<bool> = graph.groups.iter().map(|(_, m, _)| !m.is_empty()).collect();
+    let has_groups = active.iter().any(|&a| a);
+    let title_size: Vec<(f32, f32)> = graph.groups.iter().map(|(t, _, _)| measure(t)).collect();
+    let a_lo_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if !across && !reverse { GROUP_PAD + th } else { GROUP_PAD }).collect();
+    let a_hi_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if !across && reverse { GROUP_PAD + th } else { GROUP_PAD }).collect();
+    let c_lo_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if across { GROUP_PAD + th } else { GROUP_PAD }).collect();
+    let c_hi_pad: Vec<f32> = vec![GROUP_PAD; graph.groups.len()];
+    let mut node_groups: Vec<Vec<usize>> = vec![Vec::new(); total];
+    for (g, (_, members, _)) in graph.groups.iter().enumerate() {
+        if active[g] {
+            for &v in members {
+                node_groups[v].push(g);
+            }
+        }
+    }
+    let g_ranks: Vec<(usize, usize)> = graph
+        .groups
+        .iter()
+        .map(|(_, members, _)| {
+            let lo = members.iter().map(|&v| rank[v]).min().unwrap_or(0);
+            let hi = members.iter().map(|&v| rank[v]).max().unwrap_or(0);
+            (lo, hi)
+        })
+        .collect();
+    // Rank positions; room between ranks for edge labels and subgraph borders.
     let label_room = graph.edges.iter().filter(|e| !e.2.is_empty()).map(|e| { let (w, h) = measure(&e.2); if across { w } else { h } }).fold(0.0, f32::max);
     let gap = 44.0 + label_room;
+    let thicks: Vec<f32> = layers.iter().map(|layer| layer.iter().map(|&v| all_size[v].1).fold(0.0, f32::max)).collect();
     let mut along = vec![0f32; total];
     // Start and end of each rank along the flow.
     let mut bands = Vec::with_capacity(ranks);
     let mut at = 0.0;
-    for layer in &layers {
-        let thick = layer.iter().map(|&v| all_size[v].1).fold(0.0, f32::max);
+    for (r, layer) in layers.iter().enumerate() {
+        let thick = thicks[r];
         for &v in layer {
             along[v] = at + thick / 2.0;
         }
         bands.push((at, at + thick));
-        at += thick + gap;
+        let rank_gap = if has_groups && r + 1 < ranks {
+            let mut exit = layer
+                .iter()
+                .map(|&v| node_groups[v].iter().filter(|&&g| g_ranks[g].1 == r).map(|&g| a_hi_pad[g]).sum::<f32>())
+                .fold(0.0, f32::max);
+            let mut enter = layers[r + 1]
+                .iter()
+                .map(|&v| node_groups[v].iter().filter(|&&g| g_ranks[g].0 == r + 1).map(|&g| a_lo_pad[g]).sum::<f32>())
+                .fold(0.0, f32::max);
+            if across {
+                for g in 0..graph.groups.len() {
+                    if !active[g] {
+                        continue;
+                    }
+                    if !reverse && g_ranks[g].1 == r {
+                        let a_lo = graph.groups[g].1.iter().map(|&v| along[v] - all_size[v].1 / 2.0).fold(f32::INFINITY, f32::min) - GROUP_PAD;
+                        let over = (a_lo + title_size[g].0 + 12.0 - bands[r].1).max(0.0);
+                        exit = exit.max(over);
+                    } else if reverse && g_ranks[g].0 == r + 1 && g_ranks[g].1 == r + 1 {
+                        let max_w = graph.groups[g].1.iter().map(|&v| all_size[v].1).fold(0.0, f32::max);
+                        let over = (title_size[g].0 + 12.0 - GROUP_PAD - (thicks[r + 1] + max_w) / 2.0).max(0.0);
+                        enter = enter.max(over);
+                    }
+                }
+            }
+            if exit > 0.0 || enter > 0.0 { gap.max(exit + enter + GROUP_GAP) } else { gap }
+        } else {
+            gap
+        };
+        at += thick + rank_gap;
     }
-    let length = (at - gap).max(0.0);
+    let length = bands.last().map_or(0.0, |b| b.1);
     // Positions across the ranks: pulled towards neighbours, pushed apart.
     let space = 28.0;
+    let cross_space = |u: usize, v: usize| -> f32 {
+        if !has_groups {
+            return space;
+        }
+        let exit: f32 = node_groups[u].iter().filter(|g| !node_groups[v].contains(g)).map(|&g| c_hi_pad[g]).sum();
+        let enter: f32 = node_groups[v].iter().filter(|g| !node_groups[u].contains(g)).map(|&g| c_lo_pad[g]).sum();
+        if exit > 0.0 || enter > 0.0 { space.max(exit + enter + GROUP_GAP) } else { space }
+    };
     let mut cross = vec![0f32; total];
     for layer in &layers {
         let mut x = 0.0;
-        for &v in layer {
+        for (i, &v) in layer.iter().enumerate() {
+            if i > 0 {
+                x += cross_space(layer[i - 1], v);
+            }
             cross[v] = x + all_size[v].0 / 2.0;
-            x += all_size[v].0 + space;
+            x += all_size[v].0;
         }
     }
     for _ in 0..8 {
@@ -771,12 +841,121 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
                 .collect();
             let mut placed = wanted.clone();
             for i in 1..layer.len() {
-                let min = placed[i - 1] + (all_size[layer[i - 1]].0 + all_size[layer[i]].0) / 2.0 + space;
+                let min = placed[i - 1] + (all_size[layer[i - 1]].0 + all_size[layer[i]].0) / 2.0 + cross_space(layer[i - 1], layer[i]);
                 placed[i] = placed[i].max(min);
             }
             let shift = wanted.iter().sum::<f32>() / wanted.len().max(1) as f32 - placed.iter().sum::<f32>() / placed.len().max(1) as f32;
             for (i, &v) in layer.iter().enumerate() {
                 cross[v] = placed[i] + shift;
+            }
+        }
+    }
+    // Separate multi-rank sibling groups (and direct nodes) whose cross spans overlap.
+    if has_groups {
+        let depths: Vec<usize> = (0..graph.groups.len())
+            .map(|mut g| {
+                let mut d = 0;
+                while let Some(p) = graph.groups[g].2 {
+                    d += 1;
+                    g = p;
+                }
+                d
+            })
+            .collect();
+        let max_depth = depths.iter().copied().max().unwrap_or(0);
+        let group_cross = |cross: &[f32]| -> Vec<(f32, f32)> {
+            let mut bounds = vec![(f32::INFINITY, f32::NEG_INFINITY); graph.groups.len()];
+            for g in (0..graph.groups.len()).rev() {
+                if !active[g] {
+                    continue;
+                }
+                let (mut lo, mut hi) = bounds[g];
+                for &v in &graph.groups[g].1 {
+                    lo = lo.min(cross[v] - all_size[v].0 / 2.0);
+                    hi = hi.max(cross[v] + all_size[v].0 / 2.0);
+                }
+                lo -= c_lo_pad[g];
+                hi += c_hi_pad[g];
+                if !across {
+                    hi = hi.max(lo + title_size[g].0 + 12.0);
+                }
+                bounds[g] = (lo, hi);
+                if let Some(p) = graph.groups[g].2 {
+                    bounds[p] = (bounds[p].0.min(lo), bounds[p].1.max(hi));
+                }
+            }
+            bounds
+        };
+        let node_parent: Vec<Option<usize>> = (0..n).map(|v| node_groups[v].last().copied()).collect();
+        for d in (0..=max_depth).rev() {
+            let parents: Vec<Option<usize>> = if d == 0 {
+                vec![None]
+            } else {
+                (0..graph.groups.len()).filter(|&g| active[g] && depths[g] == d - 1).map(Some).collect()
+            };
+            for parent in parents {
+                let mut items: Vec<(Option<usize>, Vec<usize>, (usize, usize))> = graph
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .filter(|&(g, _)| active[g] && graph.groups[g].2 == parent)
+                    .map(|(g, (_, members, _))| (Some(g), members.clone(), g_ranks[g]))
+                    .collect();
+                for v in 0..n {
+                    if node_parent[v] == parent {
+                        items.push((None, vec![v], (rank[v], rank[v])));
+                    }
+                }
+                if items.len() < 2 {
+                    continue;
+                }
+                for _ in 0..items.len() {
+                    let bounds = group_cross(&cross);
+                    let span = |bounds: &[(f32, f32)], cross: &[f32], item: &(Option<usize>, Vec<usize>, (usize, usize))| -> (f32, f32) {
+                        match item.0 {
+                            Some(g) => bounds[g],
+                            None => (cross[item.1[0]] - all_size[item.1[0]].0 / 2.0, cross[item.1[0]] + all_size[item.1[0]].0 / 2.0),
+                        }
+                    };
+                    let mut order: Vec<usize> = (0..items.len()).collect();
+                    order.sort_by(|&a, &b| {
+                        let (la, ha) = span(&bounds, &cross, &items[a]);
+                        let (lb, hb) = span(&bounds, &cross, &items[b]);
+                        ((la + ha) / 2.0).total_cmp(&((lb + hb) / 2.0)).then(a.cmp(&b))
+                    });
+                    let mut moved = false;
+                    for i in 0..order.len() {
+                        for j in i + 1..order.len() {
+                            let (ia, ib) = (order[i], order[j]);
+                            if items[ia].0.is_none() && items[ib].0.is_none() {
+                                continue;
+                            }
+                            let (ra, rb) = (items[ia].2, items[ib].2);
+                            if ra.1 < rb.0 || rb.1 < ra.0 {
+                                continue;
+                            }
+                            let bounds = group_cross(&cross);
+                            let (_, ha) = span(&bounds, &cross, &items[ia]);
+                            let (lb, _) = span(&bounds, &cross, &items[ib]);
+                            let delta = ha + GROUP_GAP - lb;
+                            if delta > 0.5 {
+                                for &v in &items[ib].1 {
+                                    cross[v] += delta;
+                                }
+                                for layer in &layers {
+                                    for k in 1..layer.len() {
+                                        let min = cross[layer[k - 1]] + (all_size[layer[k - 1]].0 + all_size[layer[k]].0) / 2.0 + cross_space(layer[k - 1], layer[k]);
+                                        cross[layer[k]] = cross[layer[k]].max(min);
+                                    }
+                                }
+                                moved = true;
+                            }
+                        }
+                    }
+                    if !moved {
+                        break;
+                    }
+                }
             }
         }
     }
@@ -879,19 +1058,36 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
         edge.label_at = (edge.label_at.0 + nx * 2.0, edge.label_at.1 + ny * 2.0);
     }
-    let groups = graph
+    let mut group_rects = vec![(f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY); graph.groups.len()];
+    for g in (0..graph.groups.len()).rev() {
+        if !active[g] {
+            continue;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = group_rects[g];
+        for &v in &graph.groups[g].1 {
+            x0 = x0.min(nodes[v].x - nodes[v].w / 2.0);
+            y0 = y0.min(nodes[v].y - nodes[v].h / 2.0);
+            x1 = x1.max(nodes[v].x + nodes[v].w / 2.0);
+            y1 = y1.max(nodes[v].y + nodes[v].h / 2.0);
+        }
+        let (tw, th) = title_size[g];
+        x0 -= GROUP_PAD;
+        y0 -= GROUP_PAD + th;
+        x1 = (x1 + GROUP_PAD).max(x0 + tw + 12.0);
+        y1 += GROUP_PAD;
+        group_rects[g] = (x0, y0, x1, y1);
+        if let Some(p) = graph.groups[g].2 {
+            let r = &mut group_rects[p];
+            *r = (r.0.min(x0), r.1.min(y0), r.2.max(x1), r.3.max(y1));
+        }
+    }
+    let groups: Vec<Group> = graph
         .groups
         .iter()
-        .filter(|(_, members)| !members.is_empty())
-        .map(|(title, members)| {
-            let (th, pad) = (measure(title).1, 10.0);
-            let x0 = members.iter().map(|&v| nodes[v].x - nodes[v].w / 2.0).fold(f32::INFINITY, f32::min) - pad;
-            let y0 = members.iter().map(|&v| nodes[v].y - nodes[v].h / 2.0).fold(f32::INFINITY, f32::min) - pad - th;
-            let x1 = members.iter().map(|&v| nodes[v].x + nodes[v].w / 2.0).fold(f32::NEG_INFINITY, f32::max) + pad;
-            let y1 = members.iter().map(|&v| nodes[v].y + nodes[v].h / 2.0).fold(f32::NEG_INFINITY, f32::max) + pad;
-            Group { title: title.clone(), rect: (x0, y0, x1, y1) }
-        })
-        .collect::<Vec<_>>();
+        .enumerate()
+        .filter(|&(g, _)| active[g])
+        .map(|(g, (title, _, _))| Group { title: title.clone(), rect: group_rects[g] })
+        .collect();
     let (mut w, mut h) = if across { (length, width) } else { (width, length) };
     w += 2.0 * margin;
     h += 2.0 * margin;
@@ -2323,6 +2519,104 @@ mod tests {
         }
         let c = node(&flow, "c");
         assert!(!(c.x >= x0 && c.x <= x1 && c.y >= y0 && c.y <= y1));
+    }
+
+    fn rects_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+        a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+    }
+
+    #[test]
+    fn subgraph_boxes_do_not_overlap() {
+        // Disconnected subgraphs and standalone node in LR.
+        let flow = flow_of(
+            "flowchart LR
+            subgraph Windows
+                W1[Verwaltung]
+                W2[Windows PCs]
+            end
+            subgraph Labor
+                L1[Laborgeräte]
+                L2[Windows 98]
+                L3[Sequencing]
+            end
+            subgraph Bioinformatik
+                B1[Workstations]
+                B2[Linux]
+                B3[MacOS]
+                B4[Computeserver]
+                B5[Cloud]
+            end
+            subgraph Services
+                SV1[KI im Einkauf]
+                SV2[Dashboards]
+            end
+            SAP[SAP]",
+        );
+        assert_eq!(flow.groups.len(), 4);
+        for (i, a) in flow.groups.iter().enumerate() {
+            assert!(a.rect.0 >= 0.0 && a.rect.1 >= 0.0 && a.rect.2 <= flow.size.0 && a.rect.3 <= flow.size.1, "{a:?} outside {:?}", flow.size);
+            assert!(a.rect.2 - a.rect.0 >= measure(&a.title).0 + 12.0 - 0.1);
+            for b in &flow.groups[i + 1..] {
+                assert!(!rects_overlap(a.rect, b.rect), "{a:?} overlaps {b:?}");
+            }
+        }
+        let sap = node(&flow, "SAP");
+        let sap_rect = (sap.x - sap.w / 2.0, sap.y - sap.h / 2.0, sap.x + sap.w / 2.0, sap.y + sap.h / 2.0);
+        for g in &flow.groups {
+            assert!(!rects_overlap(g.rect, sap_rect), "{g:?} overlaps SAP {sap_rect:?}");
+        }
+
+        // Chained and branching subgraphs across ranks in LR, RL, TB and BT.
+        for dir in ["LR", "RL", "TB", "BT"] {
+            let flow = flow_of(&format!(
+                "flowchart {dir}
+                subgraph A [Long title for group A]
+                    A1[x] --> A2[y]
+                    A1 --> A3[z]
+                    A1 --> A4[w]
+                end
+                subgraph B [Group B]
+                    B1[b]
+                end
+                subgraph C [Group C]
+                    C1[c]
+                end
+                A2 --> C1"
+            ));
+            assert_eq!(flow.groups.len(), 3);
+            for (i, a) in flow.groups.iter().enumerate() {
+                assert!(a.rect.2 - a.rect.0 >= measure(&a.title).0 + 12.0 - 0.1, "{dir}: {a:?} too narrow");
+                for b in &flow.groups[i + 1..] {
+                    assert!(!rects_overlap(a.rect, b.rect), "{dir}: {a:?} overlaps {b:?}");
+                }
+            }
+        }
+
+        // Nested subgraphs: outer wraps inner with room for its title, siblings stay separate.
+        let flow = flow_of(
+            "flowchart LR
+            subgraph Outer
+                subgraph InnerA
+                    a1 --> a2
+                end
+                subgraph InnerB
+                    b1
+                end
+            end
+            subgraph Outside
+                o1
+            end",
+        );
+        assert_eq!(flow.groups.len(), 4);
+        let outer = flow.groups[0].rect;
+        let inner_a = flow.groups[1].rect;
+        let inner_b = flow.groups[2].rect;
+        let outside = flow.groups[3].rect;
+        for inner in [inner_a, inner_b] {
+            assert!(outer.0 < inner.0 && outer.1 < inner.1 - measure("Outer").1 && outer.2 > inner.2 && outer.3 > inner.3);
+        }
+        assert!(!rects_overlap(inner_a, inner_b), "{inner_a:?} overlaps {inner_b:?}");
+        assert!(!rects_overlap(outer, outside), "{outer:?} overlaps {outside:?}");
     }
 
     #[test]
