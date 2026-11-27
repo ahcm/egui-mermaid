@@ -409,11 +409,20 @@ const SHAPES: [(&str, &str, Shape); 12] = [
 /// what follows.
 fn node_at(text: &str) -> Option<(String, Option<String>, Option<Shape>, &str)> {
     let text = text.trim_start();
-    // Letters, digits and `_`: `-`, `.` and `:` would swallow an edge or a `:::class`.
-    let end = text.char_indices().find(|&(_, c)| !(c.is_alphanumeric() || c == '_')).map_or(text.len(), |(i, _)| i);
     // `[*]` is a state diagram's start or end.
     if let Some(rest) = text.strip_prefix("[*]") {
         return Some(("[*]".into(), None, None, rest));
+    }
+    // Letters, digits, `_`, and internal `-` (so `--`, `->`, `-.` stay edges).
+    let mut end = 0;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            end = i + c.len_utf8();
+        } else if c == '-' && end > 0 && text[i + 1..].chars().next().is_some_and(|n| n.is_alphanumeric() || n == '_') {
+            end = i + 1;
+        } else {
+            break;
+        }
     }
     let (id, mut rest) = text.split_at(end);
     if id.is_empty() {
@@ -2389,6 +2398,17 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn hyphenated_node_ids_and_edges_coexist() {
+        let flow = flow_of("flowchart LR\napi-gw[API Gateway] --> auth-svc[Auth]\nauth-svc-.->db-1[(DB)]");
+        let ids: Vec<&str> = flow.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["api-gw", "auth-svc", "db-1"]);
+        assert_eq!(node(&flow, "api-gw").label, "API Gateway");
+        assert_eq!(node(&flow, "db-1").shape, Shape::Cylinder);
+        assert_eq!(flow.edges.len(), 2);
+        assert!(node(&flow, "api-gw").x < node(&flow, "auth-svc").x && node(&flow, "auth-svc").x < node(&flow, "db-1").x);
     }
 
     #[test]
