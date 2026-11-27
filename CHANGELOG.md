@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
 
 - Flowcharts: space subgraphs across and between ranks so sibling and nested
   subgraph boxes and titles do not overlap.
+- Flowcharts: support hyphenated node IDs, lowercase and `;`-terminated
+  directions, invisible links (`~~~`), edges targeting subgraph IDs, and
+  subgraph-local `direction` overrides.
+- Sequence diagrams: omit arrowheads on `->` and `-->` messages.
+- `diagram()`: assign each call a distinct `ScrollArea` ID.
 
 ## 0.1.2
 

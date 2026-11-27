@@ -4,8 +4,8 @@
 
 ![Flowchart, sequence, Gantt and pie diagrams](screenshots/demo.png)
 
-Drawn: flowcharts (`graph`, `flowchart`; shapes, subgraphs, edge labels, dotted and thick
-lines), state, class and entity-relationship diagrams and mind maps (drawn as flowcharts),
+Drawn: flowcharts (`graph`, `flowchart`; shapes, subgraphs with local `direction` and
+edges, edge labels, dotted, thick and invisible lines), state, class and entity-relationship diagrams and mind maps (drawn as flowcharts),
 sequence diagrams (notes, `loop`/`alt` frames), Gantt charts (`dateFormat`, `axisFormat`,
 `tickInterval`, `todayMarker`, `after`, durations), user journeys, git graphs and pie charts. Other kinds are reported as
 unsupported. Flowcharts use a layered (Sugiyama) layout.
@@ -45,6 +45,7 @@ unclosed block, e.g. while an answer streams, stays Markdown).
 
 | egui-mermaid | egui | egui_commonmark |
 |--------------|------|-----------------|
+| 0.1.3        | 0.37 | 0.26            |
 | 0.1.2        | 0.37 | 0.26            |
 | 0.1          | 0.36 | 0.25            |
 
