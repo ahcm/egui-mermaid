@@ -1386,9 +1386,9 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
             node_owner[v] = Some(ci);
         }
         group_owner[g] = Some(ci);
-        for h in 0..ng {
+        for (h, owner) in group_owner.iter_mut().enumerate() {
             if is_ancestor(g, h) {
-                group_owner[h] = Some(ci);
+                *owner = Some(ci);
             }
         }
     }
