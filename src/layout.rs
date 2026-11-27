@@ -160,7 +160,7 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
 /// edges. `..` is dotted; `<|`, `|>`, `<` and `>` are arrows and `*` and `o`
 /// circles, at the end they are written on.
 fn classes(lines: &[&str], measure: Measure) -> Flow {
-    let mut graph = Graph { nodes: Vec::new(), edges: Vec::new(), group_edges: Vec::new(), groups: Vec::new() };
+    let mut graph = Graph::default();
     let mut members: Vec<Vec<String>> = Vec::new();
     let mut direction = "TB".to_string();
     let mut open: Option<usize> = None;
@@ -270,7 +270,7 @@ fn titled(graph: &mut Graph, rows: &[Vec<String>]) -> Vec<usize> {
 /// `erDiagram`: a box of each entity's name and attributes, relations as
 /// edges labelled with their text and cardinalities (`||`, `|o`, `}|`, `}o`).
 fn entities(lines: &[&str], measure: Measure) -> Flow {
-    let mut graph = Graph { nodes: Vec::new(), edges: Vec::new(), group_edges: Vec::new(), groups: Vec::new() };
+    let mut graph = Graph::default();
     let mut attributes: Vec<Vec<String>> = Vec::new();
     let mut open: Option<usize> = None;
     let cardinality = |two: &str| match two {
@@ -325,7 +325,7 @@ fn entities(lines: &[&str], measure: Measure) -> Flow {
 /// `mindmap`: a tree by indentation, left to right. `((x))` is a circle,
 /// `(x)` round, `{{x}}` a hexagon, `[x]` and plain text boxes.
 fn mindmap(source: &str, measure: Measure) -> Flow {
-    let mut graph = Graph { nodes: Vec::new(), edges: Vec::new(), group_edges: Vec::new(), groups: Vec::new() };
+    let mut graph = Graph::default();
     let mut stack: Vec<(usize, usize)> = Vec::new();
     for raw in source.lines().skip(1) {
         let raw = raw.split("%%").next().unwrap_or("");
@@ -369,14 +369,19 @@ enum Endpoint {
     Group(usize),
 }
 
+#[derive(Default)]
 struct Graph {
     nodes: Vec<(String, String, Shape)>,
+    /// Fixed (width, height) overrides for collapsed subgraphs, parallel to `nodes`.
+    fixed: Vec<Option<(f32, f32)>>,
     /// From, to, label, line, head, both.
     edges: Vec<(usize, usize, String, Line, Head, bool)>,
     /// Edges with at least one subgraph endpoint.
     group_edges: Vec<(Endpoint, Endpoint, String, Line, Head, bool)>,
     /// Title, member nodes, enclosing group index.
     groups: Vec<(String, Vec<usize>, Option<usize>)>,
+    /// Optional local direction per group, parallel to `groups`.
+    group_dirs: Vec<Option<String>>,
 }
 
 impl Graph {
@@ -524,7 +529,7 @@ fn statements(line: &str) -> Vec<&str> {
 }
 
 fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow {
-    let mut graph = Graph { nodes: Vec::new(), edges: Vec::new(), group_edges: Vec::new(), groups: Vec::new() };
+    let mut graph = Graph::default();
     let mut open: Vec<usize> = Vec::new();
     let mut group_ids: Vec<String> = Vec::new();
     let mut explicit: Vec<bool> = Vec::new();
@@ -535,8 +540,11 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
         match word {
             "classDef" | "class" | "style" | "click" | "linkStyle" | "note" | "--" => continue,
             "direction" => {
-                if open.is_empty() {
-                    direction = statement.split_whitespace().nth(1).unwrap_or("TB").to_string();
+                let d = statement.split_whitespace().nth(1).unwrap_or("TB").to_string();
+                if let Some(&g) = open.last() {
+                    graph.group_dirs[g] = Some(d);
+                } else {
+                    direction = d;
                 }
                 continue;
             }
@@ -562,6 +570,7 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
             };
             let parent = open.last().copied();
             graph.groups.push((title, Vec::new(), parent));
+            graph.group_dirs.push(None);
             group_ids.push(id);
             open.push(graph.groups.len() - 1);
             continue;
@@ -684,27 +693,98 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
     layout(graph, &direction, measure)
 }
 
+fn normalize_direction(direction: &str) -> String {
+    direction.trim().trim_end_matches(';').to_ascii_uppercase()
+}
+
+fn connect_rects(ra: (f32, f32, f32, f32), rb: (f32, f32, f32, f32), same: bool) -> (Vec<(f32, f32)>, (f32, f32)) {
+    let points = if same {
+        let (x1, cy, hh) = (ra.2, (ra.1 + ra.3) / 2.0, (ra.3 - ra.1) / 4.0);
+        vec![(x1, cy - hh), (x1 + 22.0, cy - hh), (x1 + 22.0, cy + hh), (x1, cy + hh)]
+    } else if ra.2 <= rb.0 || rb.2 <= ra.0 {
+        let (ylo, yhi) = (ra.1.max(rb.1), ra.3.min(rb.3));
+        let (ya, yb) = if ylo <= yhi { ((ylo + yhi) / 2.0, (ylo + yhi) / 2.0) } else { ((ra.1 + ra.3) / 2.0, (rb.1 + rb.3) / 2.0) };
+        if ra.2 <= rb.0 { vec![(ra.2, ya), (rb.0, yb)] } else { vec![(ra.0, ya), (rb.2, yb)] }
+    } else if ra.3 <= rb.1 || rb.3 <= ra.1 {
+        let (xlo, xhi) = (ra.0.max(rb.0), ra.2.min(rb.2));
+        let (xa, xb) = if xlo <= xhi { ((xlo + xhi) / 2.0, (xlo + xhi) / 2.0) } else { ((ra.0 + ra.2) / 2.0, (rb.0 + rb.2) / 2.0) };
+        if ra.3 <= rb.1 { vec![(xa, ra.3), (xb, rb.1)] } else { vec![(xa, ra.1), (xb, rb.3)] }
+    } else {
+        let (ca, cb) = (((ra.0 + ra.2) / 2.0, (ra.1 + ra.3) / 2.0), ((rb.0 + rb.2) / 2.0, (rb.1 + rb.3) / 2.0));
+        vec![ca, cb]
+    };
+    let label_at = if points.len() == 4 {
+        ((points[1].0 + points[2].0) / 2.0, (points[1].1 + points[2].1) / 2.0)
+    } else {
+        ((points[0].0 + points[1].0) / 2.0, (points[0].1 + points[1].1) / 2.0)
+    };
+    (points, label_at)
+}
+
+const GROUP_PAD: f32 = 10.0;
+const GROUP_GAP: f32 = 16.0;
+
 fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
+    let direction = normalize_direction(direction);
+    // Subgraphs with a local direction differing from their parent are laid out
+    // recursively and collapsed to fixed-size proxy nodes for the parent layout.
+    let is_ancestor = |anc: usize, mut g: usize| -> bool {
+        while let Some(p) = graph.groups[g].2 {
+            if p == anc {
+                return true;
+            }
+            g = p;
+        }
+        false
+    };
+    let mut selected: Vec<(usize, String)> = Vec::new();
+    for g in 0..graph.groups.len() {
+        let Some(local) = graph.group_dirs.get(g).and_then(|d| d.as_deref()) else { continue };
+        if graph.groups[g].1.is_empty() {
+            continue;
+        }
+        let local = normalize_direction(local);
+        if local == direction || selected.iter().any(|&(a, _)| is_ancestor(a, g)) {
+            continue;
+        }
+        let exclusive = graph.groups[g].1.iter().all(|&v| {
+            graph
+                .groups
+                .iter()
+                .enumerate()
+                .all(|(h, (_, m, _))| h == g || !m.contains(&v) || is_ancestor(g, h) || is_ancestor(h, g))
+        });
+        if exclusive {
+            selected.push((g, local));
+        }
+    }
+    if !selected.is_empty() {
+        return layout_with_local_directions(graph, &direction, &selected, measure);
+    }
     let n = graph.nodes.len();
-    let direction = direction.trim().trim_end_matches(';').to_ascii_uppercase();
     let across = matches!(direction.as_str(), "LR" | "RL");
     let reverse = matches!(direction.as_str(), "BT" | "RL");
     // Sizes, as (along the ranks, across them).
     let sizes: Vec<(f32, f32)> = graph
         .nodes
         .iter()
-        .map(|(_, text, shape)| {
-            let (w, h) = measure(text);
-            let (w, h) = match shape {
-                Shape::Dot => (16.0, 16.0),
-                Shape::Circle => {
-                    let d = w.max(h) + 24.0;
-                    (d, d)
+        .enumerate()
+        .map(|(v, (_, text, shape))| {
+            let (w, h) = if let Some(Some(fixed)) = graph.fixed.get(v) {
+                *fixed
+            } else {
+                let (w, h) = measure(text);
+                match shape {
+                    Shape::Dot => (16.0, 16.0),
+                    Shape::Circle => {
+                        let d = w.max(h) + 24.0;
+                        (d, d)
+                    }
+                    Shape::Diamond => (w + h + 28.0, h + w * 0.35 + 20.0),
+                    Shape::Hexagon => (w + 40.0, h + 18.0),
+                    Shape::Slant => (w + 36.0, h + 16.0),
+                    _ => (w + 24.0, h + 16.0),
                 }
-                Shape::Diamond => (w + h + 28.0, h + w * 0.35 + 20.0),
-                Shape::Hexagon => (w + 40.0, h + 18.0),
-                Shape::Slant => (w + 36.0, h + 16.0),
-                _ => (w + 24.0, h + 16.0),
             };
             if across { (h, w) } else { (w, h) }
         })
@@ -863,8 +943,6 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
     }
     // Subgraph padding in (along, cross) coordinates and rank spans.
-    const GROUP_PAD: f32 = 10.0;
-    const GROUP_GAP: f32 = 16.0;
     let active: Vec<bool> = graph.groups.iter().map(|(_, m, _)| !m.is_empty()).collect();
     let has_groups = active.iter().any(|&a| a);
     let title_size: Vec<(f32, f32)> = graph.groups.iter().map(|(t, _, _)| measure(t)).collect();
@@ -1228,27 +1306,7 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
     };
     for (k, (from, to, text, line, head, both)) in graph.group_edges.iter().enumerate() {
-        let (ra, rb) = (ep_rect(*from), ep_rect(*to));
-        let mut points = if from == to {
-            let (x1, cy, hh) = (ra.2, (ra.1 + ra.3) / 2.0, (ra.3 - ra.1) / 4.0);
-            vec![(x1, cy - hh), (x1 + 22.0, cy - hh), (x1 + 22.0, cy + hh), (x1, cy + hh)]
-        } else if ra.2 <= rb.0 || rb.2 <= ra.0 {
-            let (ylo, yhi) = (ra.1.max(rb.1), ra.3.min(rb.3));
-            let (ya, yb) = if ylo <= yhi { ((ylo + yhi) / 2.0, (ylo + yhi) / 2.0) } else { ((ra.1 + ra.3) / 2.0, (rb.1 + rb.3) / 2.0) };
-            if ra.2 <= rb.0 { vec![(ra.2, ya), (rb.0, yb)] } else { vec![(ra.0, ya), (rb.2, yb)] }
-        } else if ra.3 <= rb.1 || rb.3 <= ra.1 {
-            let (xlo, xhi) = (ra.0.max(rb.0), ra.2.min(rb.2));
-            let (xa, xb) = if xlo <= xhi { ((xlo + xhi) / 2.0, (xlo + xhi) / 2.0) } else { ((ra.0 + ra.2) / 2.0, (rb.0 + rb.2) / 2.0) };
-            if ra.3 <= rb.1 { vec![(xa, ra.3), (xb, rb.1)] } else { vec![(xa, ra.1), (xb, rb.3)] }
-        } else {
-            let (ca, cb) = (((ra.0 + ra.2) / 2.0, (ra.1 + ra.3) / 2.0), ((rb.0 + rb.2) / 2.0, (rb.1 + rb.3) / 2.0));
-            vec![ca, cb]
-        };
-        let mut label_at = if points.len() == 4 {
-            ((points[1].0 + points[2].0) / 2.0, (points[1].1 + points[2].1) / 2.0)
-        } else {
-            ((points[0].0 + points[1].0) / 2.0, (points[0].1 + points[1].1) / 2.0)
-        };
+        let (mut points, mut label_at) = connect_rects(ep_rect(*from), ep_rect(*to), from == to);
         let pair = ((*from).min(*to), (*from).max(*to));
         let twins: Vec<usize> = graph.group_edges.iter().enumerate().filter(|(_, f)| f.0 != f.1 && (f.0.min(f.1), f.0.max(f.1)) == pair).map(|(i, _)| i).collect();
         if twins.len() >= 2 && points.len() == 2 {
@@ -1304,6 +1362,286 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             g.rect = (g.rect.0 + dx, g.rect.1 + dy, g.rect.2 + dx, g.rect.3 + dy);
         }
         flow.size = (w + dx, h + dy);
+    }
+    flow
+}
+
+fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usize, String)], measure: Measure) -> Flow {
+    let n = graph.nodes.len();
+    let ng = graph.groups.len();
+    let is_ancestor = |anc: usize, mut g: usize| -> bool {
+        while let Some(p) = graph.groups[g].2 {
+            if p == anc {
+                return true;
+            }
+            g = p;
+        }
+        false
+    };
+    // Map each node and group to the collapsed selection index it belongs to, if any.
+    let mut node_owner: Vec<Option<usize>> = vec![None; n];
+    let mut group_owner: Vec<Option<usize>> = vec![None; ng];
+    for (ci, &(g, _)) in selected.iter().enumerate() {
+        for &v in &graph.groups[g].1 {
+            node_owner[v] = Some(ci);
+        }
+        group_owner[g] = Some(ci);
+        for h in 0..ng {
+            if is_ancestor(g, h) {
+                group_owner[h] = Some(ci);
+            }
+        }
+    }
+    struct Collapsed {
+        title: String,
+        proxy_id: String,
+        sub_flow: Flow,
+        box_origin: (f32, f32),
+        box_size: (f32, f32),
+    }
+    let mut collapsed = Vec::with_capacity(selected.len());
+    for (ci, &(g, ref sub_dir)) in selected.iter().enumerate() {
+        let mut sub = Graph::default();
+        let mut sub_node = vec![None; n];
+        for &v in &graph.groups[g].1 {
+            sub_node[v] = Some(sub.nodes.len());
+            sub.nodes.push(graph.nodes[v].clone());
+            sub.fixed.push(graph.fixed.get(v).copied().flatten());
+        }
+        let mut sub_group = vec![None; ng];
+        for h in 0..ng {
+            if h != g && group_owner[h] == Some(ci) {
+                sub_group[h] = Some(sub.groups.len());
+                let members: Vec<usize> = graph.groups[h].1.iter().filter_map(|&v| sub_node[v]).collect();
+                let parent = graph.groups[h].2.and_then(|p| if p == g { None } else { sub_group[p] });
+                sub.groups.push((graph.groups[h].0.clone(), members, parent));
+                sub.group_dirs.push(graph.group_dirs.get(h).cloned().flatten());
+            }
+        }
+        for (a, b, text, line, head, both) in &graph.edges {
+            if let (Some(sa), Some(sb)) = (sub_node[*a], sub_node[*b]) {
+                sub.edges.push((sa, sb, text.clone(), *line, *head, *both));
+            }
+        }
+        let sub_ep = |ep: Endpoint| -> Option<Endpoint> {
+            match ep {
+                Endpoint::Node(v) => sub_node[v].map(Endpoint::Node),
+                Endpoint::Group(h) if h != g => sub_group[h].map(Endpoint::Group),
+                Endpoint::Group(_) => None,
+            }
+        };
+        for (a, b, text, line, head, both) in &graph.group_edges {
+            if let (Some(sa), Some(sb)) = (sub_ep(*a), sub_ep(*b)) {
+                sub.group_edges.push((sa, sb, text.clone(), *line, *head, *both));
+            }
+        }
+        let sub_flow = layout(sub, sub_dir, measure);
+        let (mut cx0, mut cy0, mut cx1, mut cy1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for node in &sub_flow.nodes {
+            cx0 = cx0.min(node.x - node.w / 2.0);
+            cy0 = cy0.min(node.y - node.h / 2.0);
+            cx1 = cx1.max(node.x + node.w / 2.0);
+            cy1 = cy1.max(node.y + node.h / 2.0);
+        }
+        for grp in &sub_flow.groups {
+            cx0 = cx0.min(grp.rect.0);
+            cy0 = cy0.min(grp.rect.1);
+            cx1 = cx1.max(grp.rect.2);
+            cy1 = cy1.max(grp.rect.3);
+        }
+        for edge in &sub_flow.edges {
+            if edge.line != Line::Invisible {
+                for &(x, y) in &edge.points {
+                    cx0 = cx0.min(x);
+                    cy0 = cy0.min(y);
+                    cx1 = cx1.max(x);
+                    cy1 = cy1.max(y);
+                }
+            }
+        }
+        let (tw, th) = measure(&graph.groups[g].0);
+        let bx0 = cx0 - GROUP_PAD;
+        let by0 = cy0 - GROUP_PAD - th;
+        let bx1 = (cx1 + GROUP_PAD).max(bx0 + tw + 12.0);
+        let by1 = cy1 + GROUP_PAD;
+        collapsed.push(Collapsed {
+            title: graph.groups[g].0.clone(),
+            proxy_id: format!("\0group{g}"),
+            sub_flow,
+            box_origin: (bx0, by0),
+            box_size: (bx1 - bx0, by1 - by0),
+        });
+    }
+    let mut parent = Graph::default();
+    let mut parent_node = vec![None; n];
+    for v in 0..n {
+        if node_owner[v].is_none() {
+            parent_node[v] = Some(parent.nodes.len());
+            parent.nodes.push(graph.nodes[v].clone());
+            parent.fixed.push(graph.fixed.get(v).copied().flatten());
+        }
+    }
+    let mut proxy_node = Vec::with_capacity(collapsed.len());
+    for c in &collapsed {
+        proxy_node.push(parent.nodes.len());
+        parent.nodes.push((c.proxy_id.clone(), String::new(), Shape::Rect));
+        parent.fixed.push(Some(c.box_size));
+    }
+    let mut parent_group = vec![None; ng];
+    for h in 0..ng {
+        if group_owner[h].is_none() {
+            parent_group[h] = Some(parent.groups.len());
+            let mut members = Vec::new();
+            for &v in &graph.groups[h].1 {
+                let pv = match node_owner[v] {
+                    Some(ci) => proxy_node[ci],
+                    None => parent_node[v].unwrap(),
+                };
+                if !members.contains(&pv) {
+                    members.push(pv);
+                }
+            }
+            let p = graph.groups[h].2.and_then(|p| parent_group[p]);
+            parent.groups.push((graph.groups[h].0.clone(), members, p));
+            parent.group_dirs.push(graph.group_dirs.get(h).cloned().flatten());
+        }
+    }
+    // Cross-boundary edges targeting an internal node of a collapsed subgraph
+    // are replaced by an invisible proxy edge during parent layout and routed
+    // to the expanded node rects afterwards.
+    #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+    enum Target {
+        Node(String),
+        CollapsedBox(usize),
+        ParentGroup(usize),
+    }
+    let map_ep = |ep: Endpoint| -> (Endpoint, Target, bool) {
+        match ep {
+            Endpoint::Node(v) => match node_owner[v] {
+                Some(ci) => (Endpoint::Node(proxy_node[ci]), Target::Node(graph.nodes[v].0.clone()), true),
+                None => (Endpoint::Node(parent_node[v].unwrap()), Target::Node(graph.nodes[v].0.clone()), false),
+            },
+            Endpoint::Group(h) => match group_owner[h] {
+                Some(ci) => (Endpoint::Node(proxy_node[ci]), Target::CollapsedBox(ci), false),
+                None => (Endpoint::Group(parent_group[h].unwrap()), Target::ParentGroup(parent_group[h].unwrap()), false),
+            },
+        }
+    };
+    let mut cross_edges: Vec<(Target, Target, String, Line, Head, bool)> = Vec::new();
+    let mut node_placeholder: Vec<bool> = Vec::new();
+    let mut group_placeholder: Vec<bool> = Vec::new();
+    let mut add_parent_edge = |a: Endpoint, b: Endpoint, text: String, line: Line, head: Head, both: bool, is_cross: bool| {
+        let (line, head, both) = if is_cross { (Line::Invisible, Head::None, false) } else { (line, head, both) };
+        match (a, b) {
+            (Endpoint::Node(u), Endpoint::Node(v)) => {
+                parent.edges.push((u, v, text, line, head, both));
+                node_placeholder.push(is_cross);
+            }
+            _ => {
+                parent.group_edges.push((a, b, text, line, head, both));
+                group_placeholder.push(is_cross);
+            }
+        }
+    };
+    for (a, b, text, line, head, both) in &graph.edges {
+        if node_owner[*a].is_some() && node_owner[*a] == node_owner[*b] {
+            continue;
+        }
+        let (pa, ta, ca) = map_ep(Endpoint::Node(*a));
+        let (pb, tb, cb) = map_ep(Endpoint::Node(*b));
+        let is_cross = ca || cb;
+        if is_cross {
+            cross_edges.push((ta, tb, text.clone(), *line, *head, *both));
+        }
+        add_parent_edge(pa, pb, text.clone(), *line, *head, *both, is_cross);
+    }
+    for (a, b, text, line, head, both) in &graph.group_edges {
+        let same_owner = match (*a, *b) {
+            (Endpoint::Group(ga), Endpoint::Group(gb)) => {
+                group_owner[ga].is_some() && group_owner[ga] == group_owner[gb] && !selected.iter().any(|&(g, _)| g == ga || g == gb)
+            }
+            (Endpoint::Node(v), Endpoint::Group(h)) | (Endpoint::Group(h), Endpoint::Node(v)) => {
+                node_owner[v].is_some() && node_owner[v] == group_owner[h] && !selected.iter().any(|&(g, _)| g == h)
+            }
+            _ => false,
+        };
+        if same_owner {
+            continue;
+        }
+        let (pa, ta, ca) = map_ep(*a);
+        let (pb, tb, cb) = map_ep(*b);
+        let is_cross = ca || cb;
+        if is_cross {
+            cross_edges.push((ta, tb, text.clone(), *line, *head, *both));
+        }
+        add_parent_edge(pa, pb, text.clone(), *line, *head, *both, is_cross);
+    }
+    // Tag kept parent groups by index in `parent.groups` so Target::ParentGroup finds them.
+    let active_parent_groups: Vec<usize> = parent.groups.iter().enumerate().filter(|(_, (_, m, _))| !m.is_empty()).map(|(i, _)| i).collect();
+    let mut flow = layout(parent, direction, measure);
+    // Remove invisible placeholder edges created for cross_edges.
+    node_placeholder.extend(group_placeholder);
+    let mut idx = 0;
+    flow.edges.retain(|_| {
+        let drop = node_placeholder.get(idx).copied().unwrap_or(false);
+        idx += 1;
+        !drop
+    });
+    let mut collapsed_rects = vec![(0.0, 0.0, 0.0, 0.0); collapsed.len()];
+    for (ci, c) in collapsed.into_iter().enumerate() {
+        let idx = flow.nodes.iter().position(|n| n.id == c.proxy_id).unwrap();
+        let proxy = flow.nodes.remove(idx);
+        let (rx0, ry0) = (proxy.x - c.box_size.0 / 2.0, proxy.y - c.box_size.1 / 2.0);
+        let rect = (rx0, ry0, rx0 + c.box_size.0, ry0 + c.box_size.1);
+        collapsed_rects[ci] = rect;
+        let (dx, dy) = (rx0 - c.box_origin.0, ry0 - c.box_origin.1);
+        flow.groups.push(Group { title: c.title, rect });
+        for mut g in c.sub_flow.groups {
+            g.rect = (g.rect.0 + dx, g.rect.1 + dy, g.rect.2 + dx, g.rect.3 + dy);
+            flow.groups.push(g);
+        }
+        for mut node in c.sub_flow.nodes {
+            node.x += dx;
+            node.y += dy;
+            flow.nodes.push(node);
+        }
+        for mut edge in c.sub_flow.edges {
+            for p in &mut edge.points {
+                p.0 += dx;
+                p.1 += dy;
+            }
+            edge.label_at = (edge.label_at.0 + dx, edge.label_at.1 + dy);
+            flow.edges.push(edge);
+        }
+    }
+    let target_rect = |t: &Target| -> (f32, f32, f32, f32) {
+        match t {
+            Target::Node(id) => {
+                let n = flow.nodes.iter().find(|n| n.id == *id).unwrap();
+                (n.x - n.w / 2.0, n.y - n.h / 2.0, n.x + n.w / 2.0, n.y + n.h / 2.0)
+            }
+            Target::CollapsedBox(ci) => collapsed_rects[*ci],
+            Target::ParentGroup(pg) => {
+                let gi = active_parent_groups.iter().position(|&i| i == *pg).unwrap();
+                flow.groups[gi].rect
+            }
+        }
+    };
+    for (k, (from, to, text, line, head, both)) in cross_edges.iter().enumerate() {
+        let (mut points, mut label_at) = connect_rects(target_rect(from), target_rect(to), from == to);
+        let pair = (from.min(to), from.max(to));
+        let twins: Vec<usize> = cross_edges.iter().enumerate().filter(|(_, f)| f.0 != f.1 && ((&f.0).min(&f.1), (&f.0).max(&f.1)) == pair).map(|(i, _)| i).collect();
+        if twins.len() >= 2 && points.len() == 2 {
+            let slot = twins.iter().position(|&i| i == k).unwrap() as f32 - (twins.len() - 1) as f32 / 2.0;
+            let (dx, dy) = (points[1].0 - points[0].0, points[1].1 - points[0].1);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+            let (nx, ny) = (-dy / len * 16.0 * slot, dx / len * 16.0 * slot);
+            for p in &mut points {
+                *p = (p.0 + nx, p.1 + ny);
+            }
+            label_at = (label_at.0 + nx * 2.0, label_at.1 + ny * 2.0);
+        }
+        flow.edges.push(Edge { points, label: text.clone(), label_at, line: *line, head: *head, both: *both });
     }
     flow
 }
@@ -2571,6 +2909,59 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn subgraph_local_direction_overrides_parent_direction() {
+        // LR parent with TB subgraphs linked by subgraph IDs.
+        let flow = flow_of(
+            "flowchart LR
+            subgraph A
+                direction TB
+                a1 --> a2 --> a3
+            end
+            subgraph B
+                direction TB
+                b1 --> b2
+            end
+            A --> B",
+        );
+        assert!(node(&flow, "a1").y < node(&flow, "a2").y && node(&flow, "a2").y < node(&flow, "a3").y);
+        assert!(node(&flow, "b1").y < node(&flow, "b2").y);
+        assert!(flow.groups[0].rect.2 < flow.groups[1].rect.0);
+        assert!(!rects_overlap(flow.groups[0].rect, flow.groups[1].rect));
+
+        // TB parent with LR subgraphs and cross-boundary node edges.
+        let flow = flow_of(
+            "flowchart TB
+            start --> a1
+            subgraph Top
+                direction LR
+                a1 --> a2 --> a3
+            end
+            a3 --> finish",
+        );
+        assert!(node(&flow, "a1").x < node(&flow, "a2").x && node(&flow, "a2").x < node(&flow, "a3").x);
+        assert!(node(&flow, "start").y < node(&flow, "a1").y && node(&flow, "a3").y < node(&flow, "finish").y);
+        assert_eq!(flow.nodes.len(), 5);
+        assert_eq!(flow.edges.len(), 4);
+
+        // Nested local directions: TB -> LR -> TB.
+        let flow = flow_of(
+            "flowchart TB
+            subgraph Outer
+                direction LR
+                subgraph Inner
+                    direction TB
+                    i1 --> i2
+                end
+                Inner --> x
+            end",
+        );
+        assert!(node(&flow, "i1").y < node(&flow, "i2").y);
+        assert!(node(&flow, "i1").x < node(&flow, "x").x);
+        let (outer, inner) = (flow.groups[0].rect, flow.groups[1].rect);
+        assert!(outer.0 < inner.0 && outer.1 < inner.1 && outer.2 > inner.2 && outer.3 > inner.3);
     }
 
     #[test]
