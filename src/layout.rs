@@ -43,6 +43,7 @@ pub enum Line {
     Solid,
     Dotted,
     Thick,
+    Invisible,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,6 +457,10 @@ fn node_at(text: &str) -> Option<(String, Option<String>, Option<Shape>, &str)> 
 /// it points both ways, and what follows.
 fn edge_at(text: &str) -> Option<(String, Line, Head, bool, &str)> {
     let text = text.trim_start();
+    let tildes = text.bytes().take_while(|&b| b == b'~').count();
+    if tildes >= 3 {
+        return Some((String::new(), Line::Invisible, Head::None, false, &text[tildes..]));
+    }
     let run = text.find(|c: char| !matches!(c, '-' | '=' | '.' | '<' | '>')).unwrap_or(text.len());
     let op = &text[..run];
     let mut rest = &text[run..];
@@ -2399,6 +2404,15 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn invisible_links_order_nodes_without_drawing_a_visible_edge() {
+        let flow = flow_of("flowchart LR\nA ~~~ B ~~~~ C");
+        assert_eq!(flow.nodes.len(), 3);
+        assert!(node(&flow, "A").x < node(&flow, "B").x && node(&flow, "B").x < node(&flow, "C").x);
+        assert_eq!(flow.edges.len(), 2);
+        assert!(flow.edges.iter().all(|e| e.line == Line::Invisible && e.head == Head::None));
     }
 
     #[test]

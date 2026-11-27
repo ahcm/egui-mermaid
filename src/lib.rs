@@ -176,6 +176,9 @@ impl Canvas {
         }
     }
     fn path(&self, points: &[Pos2], line: Line, color: Color32) {
+        if line == Line::Invisible {
+            return;
+        }
         let width = match line {
             Line::Thick => 2.6,
             _ => 1.4,
@@ -199,6 +202,9 @@ impl Canvas {
             self.text(rect.left_top() + Vec2::new(6.0, 3.0), Align2::LEFT_TOP, &group.title);
         }
         for edge in &flow.edges {
+            if edge.line == Line::Invisible {
+                continue;
+            }
             let points: Vec<Pos2> = edge.points.iter().map(|&p| self.at(p)).collect();
             if points.len() < 2 {
                 continue;
