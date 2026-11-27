@@ -48,3 +48,13 @@ fn sequence_arrowless_messages_draw_no_arrowhead() {
     assert_eq!(count("sequenceDiagram\nA->B: plain\nB-->A: dashed"), 0);
     assert_eq!(count("sequenceDiagram\nA->>B: arrow\nB-->>A: dashed"), 2);
 }
+
+#[test]
+fn repeated_diagram_calls_get_distinct_ids() {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::Vec2::new(400.0, 300.0)).build_ui(|ui| {
+        let a = egui_mermaid::diagram(ui, "flowchart LR\nA --> B").unwrap();
+        let b = egui_mermaid::diagram(ui, "flowchart LR\nA --> B").unwrap();
+        assert_ne!(a.id, b.id);
+    });
+    h.run();
+}

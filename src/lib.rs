@@ -55,7 +55,7 @@ pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String
     };
     let available = ui.available_width().max(100.0);
     let scale = (available / size.0).clamp(0.6, 1.0);
-    let output = egui::ScrollArea::horizontal().id_salt("diagram").show(ui, |ui| {
+    let output = egui::ScrollArea::horizontal().id_salt(("diagram", ui.next_auto_id())).show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(size.0 * scale, size.1 * scale), egui::Sense::hover());
         let canvas = Canvas { painter: ui.painter_at(rect), origin: rect.min, scale, visuals: ui.visuals().clone() };
         match &diagram {
