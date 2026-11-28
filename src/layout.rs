@@ -2887,6 +2887,12 @@ fn git(lines: &[&str], measure: Measure) -> Git {
             }
         })
     };
+    let branch_name = |rest: &str| -> String {
+        match rest.strip_prefix('"') {
+            Some(q) => q.split('"').next().unwrap_or("").to_string(),
+            None => rest.split_whitespace().next().unwrap_or("").to_string(),
+        }
+    };
     let lane_of = |lanes: &Vec<(String, f32)>, name: &str| lanes.iter().position(|l| l.0 == name);
     for line in lines {
         let word = line.split_whitespace().next().unwrap_or("");
@@ -2895,8 +2901,8 @@ fn git(lines: &[&str], measure: Measure) -> Git {
             "commit" | "cherry-pick" | "merge" => {
                 let mut merged = None;
                 if word == "merge" {
-                    let name = rest.split_whitespace().next().unwrap_or("");
-                    merged = lane_of(&lanes, name).and_then(|l| tips[l]);
+                    let name = branch_name(rest);
+                    merged = lane_of(&lanes, &name).and_then(|l| tips[l]);
                 }
                 let x = 24.0 + commits.len() as f32 * STEP;
                 let at = (x, lanes[current].1);
@@ -2926,7 +2932,7 @@ fn git(lines: &[&str], measure: Measure) -> Git {
                 tips[current] = Some(index);
             }
             "branch" => {
-                let name = rest.split_whitespace().next().unwrap_or("").to_string();
+                let name = branch_name(rest);
                 current = match lane_of(&lanes, &name) {
                     Some(at) => at,
                     None => {
@@ -2939,7 +2945,8 @@ fn git(lines: &[&str], measure: Measure) -> Git {
                 };
             }
             "checkout" | "switch" => {
-                if let Some(at) = lane_of(&lanes, rest.split_whitespace().next().unwrap_or("")) {
+                let name = branch_name(rest);
+                if let Some(at) = lane_of(&lanes, &name) {
                     current = at;
                 }
             }
@@ -2965,7 +2972,11 @@ fn git(lines: &[&str], measure: Measure) -> Git {
         b.1 = moved(b.1);
     }
     let label_w = lanes.iter().map(|l| measure(&l.0).0).fold(40.0_f32, f32::max) + 16.0;
-    let top = 20.0;
+    let top = commits
+        .iter()
+        .filter(|c| c.at.1 == 0.0 && !c.tag.is_empty())
+        .map(|c| 24.0 + measure(&c.tag).1 / 2.0)
+        .fold(20.0_f32, f32::max);
     for (_, y) in &mut lanes {
         *y += top;
     }
@@ -2976,8 +2987,14 @@ fn git(lines: &[&str], measure: Measure) -> Git {
         *a = (a.0 + label_w, a.1 + top);
         *b = (b.0 + label_w, b.1 + top);
     }
-    let width = label_w + 48.0 + commits.len() as f32 * STEP;
-    let height = top + lanes.len() as f32 * LANE + 16.0;
+    let width = commits
+        .iter()
+        .map(|c| c.at.0 + measure(&c.label).0.max(measure(&c.tag).0) / 2.0 + 12.0)
+        .fold(label_w + 48.0 + commits.len() as f32 * STEP, f32::max);
+    let height = commits
+        .iter()
+        .map(|c| c.at.1 + 11.0 + measure(&c.label).1 + 8.0)
+        .fold(top + lanes.len() as f32 * LANE + 16.0, f32::max);
     Git { lanes, commits, lines: lines_out, size: (width, height) }
 }
 
@@ -3067,6 +3084,23 @@ mod tests {
         assert!(j.tasks[0].x < j.tasks[1].x && j.tasks[1].x < j.tasks[2].x);
         // Section bands cover their tasks.
         assert!(j.sections[0].1 < j.tasks[0].x && j.tasks[1].x < j.sections[0].2 && j.sections[0].2 <= j.sections[1].1);
+    }
+
+    #[test]
+    fn git_graph_handles_quoted_branches_and_top_lane_tags() {
+        let Diagram::Git(g) = parse(
+            "gitGraph\n  commit tag: \"v1.0.0\"\n  branch \"feature/auth\" order: 2\n  checkout \"feature/auth\"\n  commit id: \"Add login\"\n  checkout main\n  merge \"feature/auth\" tag: \"v1.1.0\"",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(g.lanes.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["main", "feature/auth"]);
+        assert!(g.commits[2].merge);
+        // Tag badge on lane 0 stays strictly inside y >= 0.
+        let tag_top = g.commits[0].at.1 - 16.0 - measure("v1.0.0").1 / 2.0 - 2.0;
+        assert!(tag_top >= 0.0, "tag clipped at {tag_top}");
+        let last = g.commits.last().unwrap();
+        assert!(last.at.0 + measure(&last.tag).0 / 2.0 <= g.size.0);
     }
 
     #[test]
