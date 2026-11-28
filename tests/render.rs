@@ -58,3 +58,13 @@ fn repeated_diagram_calls_get_distinct_ids() {
     });
     h.run();
 }
+
+#[test]
+fn pie_chart_expands_for_long_legend_labels() {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::Vec2::new(1200.0, 400.0)).build_ui(|ui| {
+        let short = egui_mermaid::diagram(ui, "pie\n\"A\" : 1").unwrap();
+        let long = egui_mermaid::diagram(ui, "pie\n\"A very long slice description that would clip at 560 px wide\" : 1").unwrap();
+        assert!(long.rect.width() > 560.0 && long.rect.width() > short.rect.width());
+    });
+    h.run();
+}

@@ -47,7 +47,7 @@ pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String
     let size = match &diagram {
         Diagram::Flow(f) => f.size,
         Diagram::Sequence(s) => s.size,
-        Diagram::Pie(p) => pie_size(p),
+        Diagram::Pie(p) => pie_size(ui, p),
         Diagram::Gantt(g) => g.size,
         Diagram::Journey(j) => j.size,
         Diagram::Git(g) => g.size,
@@ -103,9 +103,23 @@ fn block(ui: &mut egui::Ui, cache: &mut egui_commonmark::CommonMarkCache, source
     });
 }
 
-fn pie_size(pie: &Pie) -> (f32, f32) {
-    let legend = 22.0 * pie.slices.len() as f32;
-    (560.0, (2.0_f32 * 110.0 + 40.0).max(legend + 40.0))
+fn pie_size(ui: &egui::Ui, pie: &Pie) -> (f32, f32) {
+    let font = FontId::proportional(TEXT);
+    let painter = ui.painter();
+    let measure_w = |s: String| painter.layout_no_wrap(s, font.clone(), Color32::WHITE).size().x;
+    let total: f64 = pie.slices.iter().map(|s| s.1).sum();
+    let legend_w = if total > 0.0 {
+        pie.slices
+            .iter()
+            .map(|(name, value)| measure_w(format!("{name}: {value} ({:.1}%)", 100.0 * value / total)))
+            .fold(0.0_f32, f32::max)
+    } else {
+        0.0
+    };
+    let title_w = if pie.title.is_empty() { 0.0 } else { measure_w(pie.title.clone()) };
+    let width = (2.0 * 110.0 + 70.0 + legend_w + 16.0).max(20.0 + title_w + 16.0).max(360.0);
+    let legend_h = 22.0 * pie.slices.len() as f32;
+    (width, (2.0_f32 * 110.0 + 40.0).max(legend_h + 40.0))
 }
 
 struct Canvas {
@@ -549,7 +563,7 @@ impl Canvas {
             let y = 30.0 + i as f32 * 22.0;
             let swatch = self.rect((2.0 * radius + 50.0, y, 2.0 * radius + 62.0, y + 12.0));
             self.painter.rect_filled(swatch, 2.0, color);
-            self.text(swatch.right_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, &format!("{name}: {value} ({:.1}%)", 100.0 * value / total));
+            self.text(swatch.right_center() + Vec2::new(8.0 * self.scale, 0.0), Align2::LEFT_CENTER, &format!("{name}: {value} ({:.1}%)", 100.0 * value / total));
         }
     }
 }
