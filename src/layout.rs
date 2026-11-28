@@ -1882,10 +1882,16 @@ const ARROWS: [(&str, bool, Head); 8] = [
 type Open = (usize, f32, String, String, Vec<(f32, String)>, f32, f32);
 
 fn sequence(lines: &[&str], measure: Measure) -> Sequence {
+    #[derive(Debug, Clone, Copy)]
+    enum NoteSide {
+        Left,
+        Right,
+        Over,
+    }
     #[derive(Debug)]
     enum Raw {
         Message(usize, usize, String, bool, Head),
-        Note(usize, usize, String),
+        Note(NoteSide, usize, usize, String),
         Open(String, String),
         Section(String),
         Close,
@@ -1934,10 +1940,20 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
         if word.eq_ignore_ascii_case("note") {
             let Some((place, text)) = line.split_once(':') else { continue };
             let place = place[4..].trim();
-            let names = place.trim_start_matches("left of").trim_start_matches("right of").trim_start_matches("over").trim();
-            let ids: Vec<usize> = names.split(',').map(|n| lane(n, &mut lanes)).collect();
-            let (a, b) = (ids[0], *ids.last().unwrap());
-            raw.push(Raw::Note(a.min(b), a.max(b), label(text)));
+            let lower = place.to_ascii_lowercase();
+            let (side, names) = if lower.starts_with("left of") {
+                (NoteSide::Left, place[7..].trim())
+            } else if lower.starts_with("right of") {
+                (NoteSide::Right, place[8..].trim())
+            } else if lower.starts_with("over") {
+                (NoteSide::Over, place[4..].trim())
+            } else {
+                (NoteSide::Over, place)
+            };
+            let ids: Vec<usize> = names.split(',').filter(|n| !n.trim().is_empty()).map(|n| lane(n, &mut lanes)).collect();
+            let Some(&first) = ids.first() else { continue };
+            let last = *ids.last().unwrap();
+            raw.push(Raw::Note(side, first.min(last), first.max(last), label(text)));
             continue;
         }
         let found = ARROWS.iter().filter_map(|(arrow, dashed, head)| line.find(arrow).map(|i| (i, *arrow, *dashed, *head))).min_by_key(|(i, a, _, _)| (*i, usize::MAX - a.len()));
@@ -1978,11 +1994,11 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     for r in raw {
         match r {
             Raw::Message(a, b, text, dashed, head) => {
-                let th = measure(&text).1;
+                let (tw, th) = measure(&text);
                 if a == b {
                     y += th + 8.0;
                     steps.push(Step::Loop { x: xs[a], y, text, dashed });
-                    touch(&mut frames, xs[a] - 20.0, xs[a] + 60.0);
+                    touch(&mut frames, xs[a] - 20.0, xs[a] + (44.0 + tw + 8.0).max(60.0));
                     y += 34.0;
                 } else {
                     y += th + 6.0;
@@ -1991,10 +2007,19 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                     y += 16.0;
                 }
             }
-            Raw::Note(a, b, text) => {
+            Raw::Note(side, a, b, text) => {
                 let (tw, th) = measure(&text);
-                let (x0, x1) = if a == b { (xs[a] - tw / 2.0 - 8.0, xs[a] + tw / 2.0 + 8.0) } else { (xs[a] - 20.0, xs[b] + 20.0) };
-                let (x0, x1) = (x0.min(xs[a] + xs[b] - x1), x1);
+                let w = tw + 16.0;
+                let (x0, x1) = match side {
+                    NoteSide::Left => (xs[a] - 12.0 - w, xs[a] - 12.0),
+                    NoteSide::Right => (xs[b] + 12.0, xs[b] + 12.0 + w),
+                    NoteSide::Over if a == b => (xs[a] - w / 2.0, xs[a] + w / 2.0),
+                    NoteSide::Over => {
+                        let mid = (xs[a] + xs[b]) / 2.0;
+                        let half = ((xs[b] - xs[a]) / 2.0 + 20.0).max(w / 2.0);
+                        (mid - half, mid + half)
+                    }
+                };
                 steps.push(Step::Note { rect: (x0, y, x1, y + th + 12.0), text });
                 touch(&mut frames, x0 - 6.0, x1 + 6.0);
                 y += th + 22.0;
@@ -2012,7 +2037,15 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
             }
             Raw::Close => {
                 if let Some((at, top, kind, text, sections, x0, x1)) = frames.pop() {
-                    let (x0, x1) = if x0.is_finite() { (x0 - 8.0, x1 + 8.0) } else { (xs[0] - 40.0, xs.last().copied().unwrap_or(0.0) + 40.0) };
+                    let (x0, mut x1) = if x0.is_finite() {
+                        (x0 - 8.0, x1 + 8.0)
+                    } else {
+                        let left = xs.first().copied().unwrap_or(52.0);
+                        let right = xs.last().copied().unwrap_or(left + 40.0);
+                        (left - 40.0, right + 40.0)
+                    };
+                    let header_w = measure(&kind).0 + if text.is_empty() { 16.0 } else { measure(&text).0 + 36.0 };
+                    x1 = x1.max(x0 + header_w);
                     steps[at] = Step::Frame { rect: (x0, top, x1, y + 6.0), kind, label: text, sections };
                     touch(&mut frames, x0 - 6.0, x1 + 6.0);
                     y += 16.0;
@@ -2022,18 +2055,48 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     }
     // Frames never closed are dropped.
     steps.retain(|s| !matches!(s, Step::Note { rect, .. } if rect.2 == 0.0 && rect.3 == 0.0));
-    let width = xs.last().copied().unwrap_or(0.0) + boxes.last().map_or(0.0, |b| b.0 / 2.0) + 16.0;
-    let right = steps.iter().map(|s| match s {
-        Step::Loop { x, .. } => x + 70.0,
-        Step::Note { rect, .. } | Step::Frame { rect, .. } => rect.2 + 8.0,
-        Step::Message { .. } => 0.0,
-    }).fold(width, f32::max);
-    let lanes = lanes
+    let mut lanes: Vec<Lane> = lanes
         .into_iter()
         .zip(&xs)
         .zip(&boxes)
         .map(|(((_, shown, actor), &x), &(w, _))| Lane { label: shown, x, w, actor })
         .collect();
+    let min_x = lanes
+        .iter()
+        .map(|l| l.x - l.w / 2.0)
+        .chain(steps.iter().filter_map(|s| match s {
+            Step::Note { rect, .. } | Step::Frame { rect, .. } => Some(rect.0),
+            _ => None,
+        }))
+        .fold(f32::INFINITY, f32::min);
+    if min_x.is_finite() && min_x < 12.0 {
+        let dx = 12.0 - min_x;
+        for l in &mut lanes {
+            l.x += dx;
+        }
+        for s in &mut steps {
+            match s {
+                Step::Message { from, to, .. } => {
+                    *from += dx;
+                    *to += dx;
+                }
+                Step::Loop { x, .. } => *x += dx,
+                Step::Note { rect, .. } | Step::Frame { rect, .. } => {
+                    rect.0 += dx;
+                    rect.2 += dx;
+                }
+            }
+        }
+    }
+    let width = lanes.last().map_or(0.0, |l| l.x + l.w / 2.0) + 16.0;
+    let right = steps
+        .iter()
+        .map(|s| match s {
+            Step::Loop { x, text, .. } => x + (44.0 + measure(text).0 + 12.0).max(70.0),
+            Step::Note { rect, .. } | Step::Frame { rect, .. } => rect.2 + 12.0,
+            Step::Message { .. } => 0.0,
+        })
+        .fold(width, f32::max);
     Sequence { lanes, steps, head, size: (right, y + 16.0 + head + 12.0) }
 }
 
@@ -3562,6 +3625,28 @@ mod tests {
         assert_eq!(node(&flow, "Moving").label, "Moving fast");
         assert_eq!(flow.nodes[0].shape, Shape::Dot);
         assert_eq!(flow.edges[1].label, "push");
+    }
+
+    #[test]
+    fn sequence_empty_frame_long_loop_and_side_notes_stay_in_bounds() {
+        // Empty frame without lanes does not panic.
+        let Diagram::Sequence(empty) = parse("sequenceDiagram\nloop Empty\nend", &measure) else { panic!() };
+        assert_eq!(empty.steps.len(), 1);
+        assert!(empty.size.0 > 0.0);
+
+        let Diagram::Sequence(seq) = parse(
+            "sequenceDiagram\nparticipant A\nparticipant B\nNote left of A: Wide note on the left\nNote right of B: Wide note on the right\nB->>B: Very long self message text",
+            &measure,
+        ) else {
+            panic!()
+        };
+        let (ax, bx) = (seq.lanes[0].x, seq.lanes[1].x);
+        let Step::Note { rect: left_r, .. } = &seq.steps[0] else { panic!() };
+        let Step::Note { rect: right_r, .. } = &seq.steps[1] else { panic!() };
+        let Step::Loop { x: lx, text: lt, .. } = &seq.steps[2] else { panic!() };
+        assert!(left_r.0 >= 11.9 && left_r.2 < ax, "left note {left_r:?} vs A at {ax}");
+        assert!(right_r.0 > bx && right_r.2 <= seq.size.0, "right note {right_r:?} vs B at {bx}");
+        assert!(lx + 40.0 + measure(lt).0 <= seq.size.0, "loop text clips {:?}", seq.size);
     }
 
     #[test]
