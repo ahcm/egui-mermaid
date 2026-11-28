@@ -127,11 +127,52 @@ pub struct Pie {
     pub slices: Vec<(String, f64)>,
 }
 
+/// Strip a leading YAML frontmatter (`--- ... ---`) block, if closed.
+fn strip_frontmatter(source: &str) -> &str {
+    let mut at = 0;
+    while at < source.len() {
+        let end = source[at..].find('\n').map_or(source.len(), |i| at + i + 1);
+        let line = source[at..end].trim();
+        if line.is_empty() {
+            at = end;
+            continue;
+        }
+        if line != "---" {
+            return &source[at..];
+        }
+        let mut close = end;
+        while close < source.len() {
+            let cend = source[close..].find('\n').map_or(source.len(), |i| close + i + 1);
+            if source[close..cend].trim() == "---" {
+                return &source[cend..];
+            }
+            close = cend;
+        }
+        return &source[at..];
+    }
+    ""
+}
+
+/// Strip a `%%` comment outside double quotes.
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'"' => quoted = !quoted,
+            b'%' if !quoted && bytes.get(i + 1) == Some(&b'%') => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
 /// The diagram `source` (a fenced block's text) describes.
 pub fn parse(source: &str, measure: Measure) -> Diagram {
+    let source = strip_frontmatter(source);
     let lines: Vec<&str> = source
         .lines()
-        .map(|l| l.split("%%").next().unwrap_or("").trim())
+        .map(|l| strip_comment(l).trim())
         .filter(|l| !l.is_empty())
         .collect();
     let Some(first) = lines.first() else {
@@ -328,7 +369,7 @@ fn mindmap(source: &str, measure: Measure) -> Flow {
     let mut graph = Graph::default();
     let mut stack: Vec<(usize, usize)> = Vec::new();
     for raw in source.lines().skip(1) {
-        let raw = raw.split("%%").next().unwrap_or("");
+        let raw = strip_comment(raw);
         let text = raw.trim();
         if text.is_empty() || text.starts_with("::") {
             continue;
@@ -3087,6 +3128,16 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn frontmatter_is_skipped_and_quoted_percent_is_kept() {
+        let flow = flow_of("---\ntitle: Demo\n---\nflowchart LR\nA[\"100%% ready\"] --> B %% trailing comment");
+        assert_eq!(node(&flow, "A").label, "100%% ready");
+        assert_eq!(flow.nodes.len(), 2);
+        assert!(node(&flow, "A").x < node(&flow, "B").x);
+        let map = flow_of("---\ntitle: Map\n---\nmindmap\n  root\n    child");
+        assert_eq!(map.nodes.len(), 2);
     }
 
     #[test]
