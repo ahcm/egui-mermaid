@@ -216,13 +216,19 @@ impl Canvas {
                 let d = (drawn[n - 1] - drawn[n - 2]).normalized() * 6.0 * self.scale;
                 drawn[n - 1] -= d;
             }
+            if edge.both {
+                let d = (drawn[0] - drawn[1]).normalized() * 6.0 * self.scale;
+                drawn[0] -= d;
+            }
             self.path(&drawn, edge.line, self.edge());
             let n = points.len();
             self.head(points[n - 2], points[n - 1], edge.head, self.edge());
             if edge.both {
                 self.head(points[1], points[0], Head::Arrow, self.edge());
             }
-            if !edge.label.is_empty() {
+        }
+        for edge in &flow.edges {
+            if edge.line != Line::Invisible && !edge.label.is_empty() {
                 self.tag(self.at(edge.label_at), &edge.label);
             }
         }
@@ -279,13 +285,22 @@ impl Canvas {
             }
             if !node.label.is_empty() {
                 let lines = node.label.lines().count().max(1);
-                let galley = self.painter.layout(node.label.clone(), self.font(), self.ink(), f32::INFINITY);
-                let at = Align2::CENTER_CENTER.anchor_size(c, galley.size());
+                let centered = node.rule == 0 && lines > 1;
+                let galley = if centered {
+                    let mut job = egui::text::LayoutJob::simple(node.label.clone(), self.font(), self.ink(), f32::INFINITY);
+                    job.halign = egui::Align::Center;
+                    self.painter.layout_job(job)
+                } else {
+                    self.painter.layout(node.label.clone(), self.font(), self.ink(), f32::INFINITY)
+                };
+                let center = if node.shape == Shape::Cylinder { c + Vec2::new(0.0, 3.0 * self.scale) } else { c };
+                let at = Align2::CENTER_CENTER.anchor_size(center, galley.size());
                 if node.rule > 0 && node.rule < lines {
                     let y = at.top() + galley.size().y * node.rule as f32 / lines as f32;
                     self.painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], stroke);
                 }
-                self.painter.galley(at.min, galley, self.ink());
+                let pos = if centered { Pos2::new(center.x, at.top()) } else { at.min };
+                self.painter.galley(pos, galley, self.ink());
             }
         }
     }

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Flowcharts: interpret `\n` line breaks in labels, center multiline node
+  labels, give cylinders room below their top cap, keep subgraph members
+  contiguous during rank ordering (routing internal long edges inside the
+  subgraph and external ones outside), avoid overlapping edge labels, paint
+  edge labels above all edges, shorten the start of `<-->` arrows, and enforce
+  the 12 px margin on all sides.
+
 ## 0.1.3
 
 - Flowcharts: space subgraphs across and between ranks so sibling and nested

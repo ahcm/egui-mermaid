@@ -355,12 +355,12 @@ fn mindmap(source: &str, measure: Measure) -> Flow {
     layout(graph, "LR", measure)
 }
 
-/// A label as written: quotes, `<br>` and `#quot;` undone.
+/// A label as written: quotes, `\n`, `<br>` and `#quot;` undone.
 fn label(text: &str) -> String {
     let text = text.trim();
     let text = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
     let text = text.strip_prefix('`').and_then(|t| t.strip_suffix('`')).unwrap_or(text);
-    text.replace("<br/>", "\n").replace("<br>", "\n").replace("<br />", "\n").replace("#quot;", "\"")
+    text.replace("\\n", "\n").replace("<br/>", "\n").replace("<br>", "\n").replace("<br />", "\n").replace("#quot;", "\"")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -783,6 +783,7 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
                     Shape::Diamond => (w + h + 28.0, h + w * 0.35 + 20.0),
                     Shape::Hexagon => (w + 40.0, h + 18.0),
                     Shape::Slant => (w + 36.0, h + 16.0),
+                    Shape::Cylinder => (w + 24.0, h + 26.0),
                     _ => (w + 24.0, h + 16.0),
                 }
             };
@@ -916,7 +917,31 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         down[a].push(b);
         up[b].push(a);
     }
-    // Barycenter ordering, down and up a few times.
+    // Subgraph membership (including dummies of intra-subgraph edges) before ordering.
+    let active: Vec<bool> = graph.groups.iter().map(|(_, m, _)| !m.is_empty()).collect();
+    let has_groups = active.iter().any(|&a| a);
+    let mut node_groups: Vec<Vec<usize>> = vec![Vec::new(); total];
+    for (g, (_, members, _)) in graph.groups.iter().enumerate() {
+        if active[g] {
+            for &v in members {
+                node_groups[v].push(g);
+            }
+        }
+    }
+    if has_groups {
+        for chain in &chains {
+            if chain.len() > 2 {
+                let (a, b) = (chain[0], *chain.last().unwrap());
+                let shared: Vec<usize> = node_groups[a].iter().copied().filter(|g| node_groups[b].contains(g)).collect();
+                if !shared.is_empty() {
+                    for &d in &chain[1..chain.len() - 1] {
+                        node_groups[d] = shared.clone();
+                    }
+                }
+            }
+        }
+    }
+    // Barycenter ordering, down and up a few times, keeping subgraphs contiguous.
     let mut order = vec![0f32; total];
     for layer in &layers {
         for (i, &v) in layer.iter().enumerate() {
@@ -927,37 +952,58 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         let range: Vec<usize> = if sweep % 2 == 0 { (1..ranks).collect() } else { (0..ranks.saturating_sub(1)).rev().collect() };
         for r in range {
             let near = if sweep % 2 == 0 { &up } else { &down };
-            let mut keyed: Vec<(f32, usize)> = layers[r]
+            let mut raw_key: Vec<(usize, f32)> = layers[r]
                 .iter()
                 .map(|&v| {
                     let linked = &near[v];
                     let key = if linked.is_empty() { order[v] } else { linked.iter().map(|&u| order[u]).sum::<f32>() / linked.len() as f32 };
-                    (key, v)
+                    (v, key)
                 })
                 .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(order[a.1].total_cmp(&order[b.1])));
-            layers[r] = keyed.into_iter().map(|(_, v)| v).collect();
+            if !has_groups {
+                raw_key.sort_by(|a, b| a.1.total_cmp(&b.1).then(order[a.0].total_cmp(&order[b.0])));
+                layers[r] = raw_key.into_iter().map(|(v, _)| v).collect();
+            } else {
+                let mut g_sum = vec![0.0f32; graph.groups.len()];
+                let mut g_cnt = vec![0usize; graph.groups.len()];
+                let mut g_ord = vec![f32::INFINITY; graph.groups.len()];
+                for &(v, key) in &raw_key {
+                    for &g in &node_groups[v] {
+                        g_sum[g] += key;
+                        g_cnt[g] += 1;
+                        g_ord[g] = g_ord[g].min(order[v]);
+                    }
+                }
+                let g_key: Vec<f32> = (0..graph.groups.len()).map(|g| if g_cnt[g] > 0 { g_sum[g] / g_cnt[g] as f32 } else { 0.0 }).collect();
+                raw_key.sort_by(|&(va, ka), &(vb, kb)| {
+                    let (ga, gb) = (&node_groups[va], &node_groups[vb]);
+                    let mut k = 0;
+                    while k < ga.len() && k < gb.len() && ga[k] == gb[k] {
+                        k += 1;
+                    }
+                    let ta = match ga.get(k) {
+                        Some(&g) => (g_key[g], g_ord[g], 0u8, g),
+                        None => (ka, order[va], 1u8, va),
+                    };
+                    let tb = match gb.get(k) {
+                        Some(&g) => (g_key[g], g_ord[g], 0u8, g),
+                        None => (kb, order[vb], 1u8, vb),
+                    };
+                    ta.0.total_cmp(&tb.0).then(ta.1.total_cmp(&tb.1)).then(ta.2.cmp(&tb.2)).then(ta.3.cmp(&tb.3))
+                });
+                layers[r] = raw_key.into_iter().map(|(v, _)| v).collect();
+            }
             for (i, &v) in layers[r].iter().enumerate() {
                 order[v] = i as f32;
             }
         }
     }
     // Subgraph padding in (along, cross) coordinates and rank spans.
-    let active: Vec<bool> = graph.groups.iter().map(|(_, m, _)| !m.is_empty()).collect();
-    let has_groups = active.iter().any(|&a| a);
     let title_size: Vec<(f32, f32)> = graph.groups.iter().map(|(t, _, _)| measure(t)).collect();
     let a_lo_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if !across && !reverse { GROUP_PAD + th } else { GROUP_PAD }).collect();
     let a_hi_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if !across && reverse { GROUP_PAD + th } else { GROUP_PAD }).collect();
     let c_lo_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if across { GROUP_PAD + th } else { GROUP_PAD }).collect();
     let c_hi_pad: Vec<f32> = vec![GROUP_PAD; graph.groups.len()];
-    let mut node_groups: Vec<Vec<usize>> = vec![Vec::new(); total];
-    for (g, (_, members, _)) in graph.groups.iter().enumerate() {
-        if active[g] {
-            for &v in members {
-                node_groups[v].push(g);
-            }
-        }
-    }
     let g_ranks: Vec<(usize, usize)> = graph
         .groups
         .iter()
@@ -1328,25 +1374,41 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         .filter(|&(g, _)| active[g])
         .map(|(g, (title, _, _))| Group { title: title.clone(), rect: group_rects[g] })
         .collect();
+    place_edge_labels(&mut edges, &nodes, &groups, across, measure);
     let (mut w, mut h) = if across { (length, width) } else { (width, length) };
     w += 2.0 * margin;
     h += 2.0 * margin;
-    // Groups and self-loops may reach past the nodes.
-    let mut min = (0f32, 0f32);
+    // Groups, self-loops and edge labels may reach past the nodes.
+    let mut min = (f32::INFINITY, f32::INFINITY);
+    for n in &nodes {
+        min = (min.0.min(n.x - n.w / 2.0), min.1.min(n.y - n.h / 2.0));
+        w = w.max(n.x + n.w / 2.0 + margin);
+        h = h.max(n.y + n.h / 2.0 + margin);
+    }
     for g in &groups {
         min = (min.0.min(g.rect.0), min.1.min(g.rect.1));
         w = w.max(g.rect.2 + margin);
         h = h.max(g.rect.3 + margin);
     }
     for e in &edges {
+        if e.line == Line::Invisible {
+            continue;
+        }
         for p in &e.points {
+            min = (min.0.min(p.0), min.1.min(p.1));
             w = w.max(p.0 + margin);
             h = h.max(p.1 + margin);
         }
+        if !e.label.is_empty() {
+            let (lw, lh) = measure(&e.label);
+            min = (min.0.min(e.label_at.0 - lw / 2.0 - 2.0), min.1.min(e.label_at.1 - lh / 2.0 - 2.0));
+            w = w.max(e.label_at.0 + lw / 2.0 + 2.0 + margin);
+            h = h.max(e.label_at.1 + lh / 2.0 + 2.0 + margin);
+        }
     }
     let mut flow = Flow { nodes, edges, groups, size: (w, h) };
-    if min.0 < 0.0 || min.1 < 0.0 {
-        let (dx, dy) = (margin - min.0.min(0.0), margin - min.1.min(0.0));
+    if min.0.is_finite() && (min.0 < margin || min.1 < margin) {
+        let (dx, dy) = ((margin - min.0).max(0.0), (margin - min.1).max(0.0));
         for n in &mut flow.nodes {
             n.x += dx;
             n.y += dy;
@@ -1364,6 +1426,122 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         flow.size = (w + dx, h + dy);
     }
     flow
+}
+
+fn overlap_area(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+    let x = (a.2.min(b.2) - a.0.max(b.0)).max(0.0);
+    let y = (a.3.min(b.3) - a.1.max(b.1)).max(0.0);
+    x * y
+}
+
+/// Place edge labels on their polylines so they avoid nodes, group titles and
+/// each other, then nudge any remaining colliding labels apart.
+fn place_edge_labels(edges: &mut [Edge], nodes: &[Node], groups: &[Group], across: bool, measure: Measure) {
+    let labeled: Vec<(usize, (f32, f32))> = edges
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.line != Line::Invisible && !e.label.is_empty() && e.points.len() >= 2)
+        .map(|(i, e)| {
+            let (w, h) = measure(&e.label);
+            (i, (w + 8.0, h + 6.0))
+        })
+        .collect();
+    if labeled.len() < 2 && nodes.is_empty() {
+        return;
+    }
+    let node_rects: Vec<(f32, f32, f32, f32)> = nodes.iter().map(|n| (n.x - n.w / 2.0 - 4.0, n.y - n.h / 2.0 - 4.0, n.x + n.w / 2.0 + 4.0, n.y + n.h / 2.0 + 4.0)).collect();
+    let title_rects: Vec<(f32, f32, f32, f32)> = groups
+        .iter()
+        .filter(|g| !g.title.is_empty())
+        .map(|g| {
+            let (tw, th) = measure(&g.title);
+            (g.rect.0 + 2.0, g.rect.1 + 1.0, g.rect.0 + tw + 10.0, g.rect.1 + th + 6.0)
+        })
+        .collect();
+    // Place shorter edges first (fewer segments) so longer edges pick free spans.
+    let mut order: Vec<usize> = (0..labeled.len()).collect();
+    order.sort_by_key(|&k| (edges[labeled[k].0].points.len(), k));
+    let mut placed: Vec<(usize, (f32, f32, f32, f32))> = Vec::with_capacity(labeled.len());
+    for &k in &order {
+        let (ei, (lw, lh)) = labeled[k];
+        let default = edges[ei].label_at;
+        let mut candidates = vec![default];
+        for seg in edges[ei].points.windows(2) {
+            let (dx, dy) = (seg[1].0 - seg[0].0, seg[1].1 - seg[0].1);
+            if dx * dx + dy * dy < 400.0 {
+                continue;
+            }
+            for t in [0.5_f32, 0.35, 0.65, 0.25, 0.75] {
+                candidates.push((seg[0].0 + dx * t, seg[0].1 + dy * t));
+            }
+        }
+        let mut best = default;
+        let mut best_cost = f32::INFINITY;
+        for (ci, &(cx, cy)) in candidates.iter().enumerate() {
+            let r = (cx - lw / 2.0, cy - lh / 2.0, cx + lw / 2.0, cy + lh / 2.0);
+            let mut cost = 0.0f32;
+            for &(_, pr) in &placed {
+                cost += overlap_area(r, pr) * 100.0;
+            }
+            for &nr in &node_rects {
+                cost += overlap_area(r, nr) * 50.0;
+            }
+            for &tr in &title_rects {
+                cost += overlap_area(r, tr) * 20.0;
+            }
+            let dist = ((cx - default.0).powi(2) + (cy - default.1).powi(2)).sqrt();
+            cost += dist * 0.01 + if ci == 0 { 0.0 } else { 0.1 };
+            if cost < best_cost {
+                best_cost = cost;
+                best = (cx, cy);
+                if cost == 0.0 {
+                    break;
+                }
+            }
+        }
+        edges[ei].label_at = best;
+        placed.push((ei, (best.0 - lw / 2.0, best.1 - lh / 2.0, best.0 + lw / 2.0, best.1 + lh / 2.0)));
+    }
+    // Nudge any still-overlapping labels apart along the cross axis.
+    let mut boxes: Vec<(usize, f32, f32)> = labeled.iter().map(|&(ei, (lw, lh))| (ei, lw, lh)).collect();
+    for _ in 0..12 {
+        let mut moved = false;
+        for i in 0..boxes.len() {
+            for j in i + 1..boxes.len() {
+                let (ea, wa, ha) = boxes[i];
+                let (eb, wb, hb) = boxes[j];
+                let (pa, pb) = (edges[ea].label_at, edges[eb].label_at);
+                let ox = (wa + wb) / 2.0 - (pa.0 - pb.0).abs();
+                let oy = (ha + hb) / 2.0 - (pa.1 - pb.1).abs();
+                if ox > 0.0 && oy > 0.0 {
+                    if across {
+                        let shift = oy / 2.0 + 1.0;
+                        if pa.1 <= pb.1 {
+                            edges[ea].label_at.1 -= shift;
+                            edges[eb].label_at.1 += shift;
+                        } else {
+                            edges[ea].label_at.1 += shift;
+                            edges[eb].label_at.1 -= shift;
+                        }
+                    } else {
+                        let shift = ox / 2.0 + 1.0;
+                        if pa.0 <= pb.0 {
+                            edges[ea].label_at.0 -= shift;
+                            edges[eb].label_at.0 += shift;
+                        } else {
+                            edges[ea].label_at.0 += shift;
+                            edges[eb].label_at.0 -= shift;
+                        }
+                    }
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let _ = &mut boxes;
 }
 
 fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usize, String)], measure: Measure) -> Flow {
@@ -2909,6 +3087,66 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn dense_subgraph_flowchart_splits_newlines_keeps_groups_clean_and_separates_labels() {
+        let flow = flow_of(
+            r#"flowchart LR
+    subgraph Clients["Client Layer"]
+        UI["Web Interfaces\n(Portal / Dashboards / APIs)"]
+    end
+    subgraph Data["Data & Retrieval Layer"]
+        DOC[("Document Storages\n(Object Store / Metadata DB)")]
+        IDX[("Search Indexes\n(Full-Text & Vector Index)")]
+    end
+    subgraph Compute["Compute Layer"]
+        AIC["AI Compute\n(GPU Cluster / Inference & Training)"]
+        BIOC["Bioinformatic Compute\n(HPC / Sequencing & Genomics Pipelines)"]
+    end
+    UI <-->|"Queries & Results"| IDX
+    UI <-->|"Upload / Download / View"| DOC
+    UI -->|"Prompts & Inference Requests"| AIC
+    UI -->|"Submit Jobs & Monitor Runs"| BIOC
+    DOC -->|"Ingestion & Indexing"| IDX
+    DOC <-->|"Datasets, Weights & Outputs"| AIC
+    DOC <-->|"Raw Reads, BAM/VCF & Results"| BIOC
+    AIC <-->|"Embeddings & RAG Context"| IDX
+    BIOC -->|"Derived Annotations & Reports"| IDX"#,
+        );
+        // `\n` becomes a real line break.
+        assert_eq!(node(&flow, "UI").label, "Web Interfaces\n(Portal / Dashboards / APIs)");
+        assert_eq!(node(&flow, "DOC").label, "Document Storages\n(Object Store / Metadata DB)");
+        // Subgraph boxes stay inside the 12 px margin and never overlap each other.
+        for (i, a) in flow.groups.iter().enumerate() {
+            assert!(a.rect.0 >= 11.9 && a.rect.1 >= 11.9 && a.rect.2 <= flow.size.0 && a.rect.3 <= flow.size.1);
+            for b in &flow.groups[i + 1..] {
+                assert!(!rects_overlap(a.rect, b.rect), "{a:?} overlaps {b:?}");
+            }
+        }
+        // Unrelated long edges (`UI <-> IDX`, `DOC -> IDX`) do not slice through Compute Layer.
+        let compute = flow.groups.iter().find(|g| g.title == "Compute Layer").unwrap().rect;
+        for label in ["Queries & Results", "Ingestion & Indexing"] {
+            let edge = flow.edges.iter().find(|e| e.label == label).unwrap();
+            for &(x, y) in &edge.points {
+                assert!(!(x > compute.0 && x < compute.2 && y > compute.1 && y < compute.3), "{label} passes through Compute Layer at ({x},{y})");
+            }
+        }
+        // Edge labels do not overlap each other.
+        let label_rects: Vec<(String, (f32, f32, f32, f32))> = flow
+            .edges
+            .iter()
+            .filter(|e| !e.label.is_empty())
+            .map(|e| {
+                let (w, h) = measure(&e.label);
+                (e.label.clone(), (e.label_at.0 - w / 2.0, e.label_at.1 - h / 2.0, e.label_at.0 + w / 2.0, e.label_at.1 + h / 2.0))
+            })
+            .collect();
+        for (i, (la, ra)) in label_rects.iter().enumerate() {
+            for (lb, rb) in &label_rects[i + 1..] {
+                assert!(!rects_overlap(*ra, *rb), "edge labels {la:?} ({ra:?}) and {lb:?} ({rb:?}) overlap");
+            }
+        }
     }
 
     #[test]
