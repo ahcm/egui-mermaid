@@ -515,6 +515,11 @@ fn edge_at(text: &str) -> Option<(String, Line, Head, bool, &str)> {
     if tildes >= 3 {
         return Some((String::new(), Line::Invisible, Head::None, false, &text[tildes..]));
     }
+    let (prefix_both, text) = if ["o--", "o==", "o-.", "x--", "x==", "x-."].iter().any(|p| text.starts_with(p)) {
+        (true, &text[1..])
+    } else {
+        (false, text)
+    };
     let run = text.find(|c: char| !matches!(c, '-' | '=' | '.' | '<' | '>')).unwrap_or(text.len());
     let op = &text[..run];
     let mut rest = &text[run..];
@@ -522,11 +527,11 @@ fn edge_at(text: &str) -> Option<(String, Line, Head, bool, &str)> {
         return None;
     }
     let line = if op.contains('=') { Line::Thick } else if op.contains('.') { Line::Dotted } else { Line::Solid };
-    let both = op.starts_with('<');
+    let both = prefix_both || op.starts_with('<');
     let mut head = if op.ends_with('>') { Head::Arrow } else { Head::None };
     let mut text_label = String::new();
     // `A -- text --> B`: the operator opens, text, then the operator closes.
-    if matches!(op, "--" | "==" | "-.") && rest.starts_with(' ') {
+    if matches!(op, "--" | "<--" | "==" | "<==" | "-." | "<-.") && rest.starts_with(' ') {
         let closers = ["-->", "---", "==>", "===", ".->", ".-", "--o", "--x"];
         let (at, closer) = closers.iter().filter_map(|c| rest.find(c).map(|i| (i, *c))).min_by_key(|(i, c)| (*i, usize::MAX - c.len()))?;
         text_label = label(&rest[..at]);
@@ -537,7 +542,10 @@ fn edge_at(text: &str) -> Option<(String, Line, Head, bool, &str)> {
         rest = after;
         let _ = closer;
     }
-    if head == Head::None && (rest.starts_with('o') || rest.starts_with('x')) && rest[1..].starts_with([' ', '\t']) {
+    if head == Head::None
+        && (rest.starts_with('o') || rest.starts_with('x'))
+        && (rest.len() == 1 || rest[1..].starts_with([' ', '\t', '|']))
+    {
         head = if rest.starts_with('o') { Head::Circle } else { Head::Cross };
         rest = &rest[1..];
     }
@@ -3219,6 +3227,23 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn circle_cross_and_bidirectional_text_edges_parse() {
+        let flow = flow_of("flowchart LR\nA --o|one| B\nB --x|two| C\nC o--o|three| D\nD x--x E\nE <-- four --> F\nF -- five --o G");
+        let summary: Vec<(&str, Head, bool)> = flow.edges.iter().map(|e| (e.label.as_str(), e.head, e.both)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("one", Head::Circle, false),
+                ("two", Head::Cross, false),
+                ("three", Head::Circle, true),
+                ("", Head::Cross, true),
+                ("four", Head::Arrow, true),
+                ("five", Head::Circle, false),
+            ]
+        );
     }
 
     #[test]

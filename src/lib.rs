@@ -224,7 +224,8 @@ impl Canvas {
             let n = points.len();
             self.head(points[n - 2], points[n - 1], edge.head, self.edge());
             if edge.both {
-                self.head(points[1], points[0], Head::Arrow, self.edge());
+                let start_head = if edge.head == Head::None { Head::Arrow } else { edge.head };
+                self.head(points[1], points[0], start_head, self.edge());
             }
         }
         for edge in &flow.edges {
