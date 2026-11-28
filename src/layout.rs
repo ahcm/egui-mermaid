@@ -1054,19 +1054,40 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             (lo, hi)
         })
         .collect();
-    // Rank positions; room between ranks for edge labels and subgraph borders.
-    let label_room = graph
-        .edges
-        .iter()
-        .map(|e| e.2.as_str())
-        .chain(graph.group_edges.iter().map(|e| e.2.as_str()))
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            let (w, h) = measure(s);
-            if across { w } else { h }
-        })
-        .fold(0.0, f32::max);
-    let gap = 44.0 + label_room;
+    // Rank positions; per-gap room for edge labels and subgraph borders.
+    let mut gap_labels = vec![0.0f32; ranks.saturating_sub(1)];
+    for e in &graph.edges {
+        if e.0 == e.1 || e.2.is_empty() {
+            continue;
+        }
+        let (ra, rb) = (rank[e.0].min(rank[e.1]), rank[e.0].max(rank[e.1]));
+        if ra < rb {
+            let mid = ra + (rb - ra - 1) / 2;
+            let (w, h) = measure(&e.2);
+            gap_labels[mid] = gap_labels[mid].max(if across { w } else { h });
+        }
+    }
+    let ep_ranks = |ep: Endpoint| match ep {
+        Endpoint::Node(v) => (rank[v], rank[v]),
+        Endpoint::Group(g) => g_ranks[g],
+    };
+    for (from, to, text, _, _, _) in &graph.group_edges {
+        if from == to || text.is_empty() {
+            continue;
+        }
+        let ((fa, fb), (ta, tb)) = (ep_ranks(*from), ep_ranks(*to));
+        let mid = if fb < ta {
+            Some(fb + (ta - fb - 1) / 2)
+        } else if tb < fa {
+            Some(tb + (fa - tb - 1) / 2)
+        } else {
+            None
+        };
+        if let Some(mid) = mid {
+            let (w, h) = measure(text);
+            gap_labels[mid] = gap_labels[mid].max(if across { w } else { h });
+        }
+    }
     let thicks: Vec<f32> = layers.iter().map(|layer| layer.iter().map(|&v| all_size[v].1).fold(0.0, f32::max)).collect();
     let mut along = vec![0f32; total];
     // Start and end of each rank along the flow.
@@ -1078,6 +1099,8 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             along[v] = at + thick / 2.0;
         }
         bands.push((at, at + thick));
+        let label_r = gap_labels.get(r).copied().unwrap_or(0.0);
+        let gap = 44.0 + label_r;
         let rank_gap = if has_groups && r + 1 < ranks {
             let mut exit = layer
                 .iter()
@@ -1103,7 +1126,12 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
                     }
                 }
             }
-            if exit > 0.0 || enter > 0.0 { gap.max(exit + enter + GROUP_GAP) } else { gap }
+            if exit > 0.0 || enter > 0.0 {
+                let with_label = if label_r > 0.0 { exit + enter + label_r + 24.0 } else { 0.0 };
+                gap.max(exit + enter + GROUP_GAP).max(with_label)
+            } else {
+                gap
+            }
         } else {
             gap
         };
@@ -3191,6 +3219,16 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn rank_gaps_widen_only_where_long_edge_labels_sit() {
+        let flow = flow_of("flowchart LR\nA -->|A very long edge label indeed| B --> C");
+        let (a, b, c) = (node(&flow, "A"), node(&flow, "B"), node(&flow, "C"));
+        let gap_ab = (b.x - b.w / 2.0) - (a.x + a.w / 2.0);
+        let gap_bc = (c.x - c.w / 2.0) - (b.x + b.w / 2.0);
+        assert!(gap_ab > gap_bc + 100.0, "gap_ab={gap_ab} should exceed gap_bc={gap_bc}");
+        assert!((gap_bc - 44.0).abs() < 0.1, "unlabeled gap={gap_bc}");
     }
 
     #[test]
