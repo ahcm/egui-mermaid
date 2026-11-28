@@ -2,12 +2,23 @@
 
 ## Unreleased
 
+- Parse: strip leading YAML frontmatter (`--- ... ---`) and keep `%%` inside
+  quoted labels.
 - Flowcharts: interpret `\n` line breaks in labels, center multiline node
   labels, give cylinders room below their top cap, keep subgraph members
   contiguous during rank ordering (routing internal long edges inside the
-  subgraph and external ones outside), avoid overlapping edge labels, paint
-  edge labels above all edges, shorten the start of `<-->` arrows, and enforce
-  the 12 px margin on all sides.
+  subgraph and external ones outside), size rank gaps per gap, avoid
+  overlapping edge labels, paint edge labels above all edges, shorten the
+  start of `<-->` arrows, support `--o|...|`, `--x|...|`, `o--o`, `x--x`, and
+  `<-- text -->`, and enforce the 12 px margin on all sides.
+- Sequence diagrams: avoid panicking on empty frames without lanes, position
+  `Note left of`/`right of` beside lanes with left-margin shifting, and size
+  canvas width for long self-message labels.
+- Git graphs: support quoted branch names and reserve vertical/horizontal
+  margin for top-lane tags and commit labels.
+- Pie charts: compute width from legend text and title instead of a fixed
+  560 px.
+- Entity-relationship diagrams: honor `direction` (`LR`, `RL`, `TB`, `BT`).
 
 ## 0.1.3
 

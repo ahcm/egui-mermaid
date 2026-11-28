@@ -313,6 +313,7 @@ fn titled(graph: &mut Graph, rows: &[Vec<String>]) -> Vec<usize> {
 fn entities(lines: &[&str], measure: Measure) -> Flow {
     let mut graph = Graph::default();
     let mut attributes: Vec<Vec<String>> = Vec::new();
+    let mut direction = "TB".to_string();
     let mut open: Option<usize> = None;
     let cardinality = |two: &str| match two {
         "||" => "1",
@@ -327,6 +328,10 @@ fn entities(lines: &[&str], measure: Measure) -> Flow {
                 "}" => open = None,
                 attribute => attributes[e].push(attribute.split('"').next().unwrap_or(attribute).trim().to_string()),
             }
+            continue;
+        }
+        if let Some(d) = line.strip_prefix("direction ") {
+            direction = d.trim().to_string();
             continue;
         }
         if let Some(name) = line.strip_suffix('{') {
@@ -356,7 +361,7 @@ fn entities(lines: &[&str], measure: Measure) -> Flow {
         }
     }
     let rules = titled(&mut graph, &attributes);
-    let mut flow = layout(graph, "TB", measure);
+    let mut flow = layout(graph, &direction, measure);
     for (node, rule) in flow.nodes.iter_mut().zip(rules) {
         node.rule = rule;
     }
@@ -3588,6 +3593,8 @@ mod tests {
         assert_eq!((node(&flow, "ORDER").rule, node(&flow, "CUSTOMER").rule), (1, 0));
         assert_eq!(flow.edges[0].label, "places\n1 : 0..*");
         assert_eq!((flow.edges[1].label.as_str(), flow.edges[1].line), ("lists\n1..* : 1", Line::Dotted));
+        let lr = flow_of("erDiagram\ndirection LR\nCUSTOMER ||--o{ ORDER : places");
+        assert!(node(&lr, "CUSTOMER").x < node(&lr, "ORDER").x);
     }
 
     #[test]
