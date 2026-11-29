@@ -241,6 +241,9 @@ impl Canvas {
     }
 
     fn flow(&self, flow: &Flow) {
+        if !flow.title.is_empty() {
+            self.text(self.at((flow.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &flow.title);
+        }
         let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
         let contrast = |[r, g, b]: [u8; 3]| {
             if 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 150.0 {
@@ -367,16 +370,19 @@ impl Canvas {
     }
 
     fn sequence(&self, seq: &Sequence) {
+        if !seq.title.is_empty() {
+            self.text(self.at((seq.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &seq.title);
+        }
         let bottom = seq.size.1 - seq.head - 6.0;
         let stroke = Stroke::new(1.4_f32, self.edge());
         for lane in &seq.lanes {
             self.painter.extend(egui::Shape::dashed_line(
-                &[self.at((lane.x, seq.head)), self.at((lane.x, bottom))],
+                &[self.at((lane.x, seq.top + seq.head)), self.at((lane.x, bottom))],
                 Stroke::new(1.0_f32, self.line()),
                 4.0 * self.scale,
                 4.0 * self.scale,
             ));
-            for top in [0.0, bottom] {
+            for top in [seq.top, bottom] {
                 let rect = self.rect((lane.x - lane.w / 2.0, top, lane.x + lane.w / 2.0, top + seq.head));
                 let radius = if lane.actor { rect.height() / 2.0 } else { 3.0 };
                 self.painter.rect(rect, radius, self.fill(), stroke, egui::StrokeKind::Inside);
@@ -519,6 +525,9 @@ impl Canvas {
     }
 
     fn git(&self, git: &Git) {
+        if !git.title.is_empty() {
+            self.text(self.at((git.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &git.title);
+        }
         let colour = |lane: usize| PALETTE[lane % PALETTE.len()];
         for (lane, (name, y)) in git.lanes.iter().enumerate() {
             self.painter.extend(egui::Shape::dashed_line(

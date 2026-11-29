@@ -127,6 +127,7 @@ pub struct Group {
 
 #[derive(Debug)]
 pub struct Flow {
+    pub title: String,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pub groups: Vec<Group>,
@@ -153,6 +154,9 @@ pub enum Step {
 
 #[derive(Debug)]
 pub struct Sequence {
+    pub title: String,
+    /// Top y of the top participant boxes (0 without a title).
+    pub top: f32,
     pub lanes: Vec<Lane>,
     pub steps: Vec<Step>,
     /// Height of the participant boxes, drawn at the top and at the bottom.
@@ -166,8 +170,9 @@ pub struct Pie {
     pub slices: Vec<(String, f64)>,
 }
 
-/// Strip a leading YAML frontmatter (`--- ... ---`) block, if closed.
-fn strip_frontmatter(source: &str) -> &str {
+/// Strip a leading YAML frontmatter (`--- ... ---`) block, returning any
+/// top-level `title:` and the remaining source.
+fn strip_frontmatter(source: &str) -> (Option<String>, &str) {
     let mut at = 0;
     while at < source.len() {
         let end = source[at..].find('\n').map_or(source.len(), |i| at + i + 1);
@@ -177,19 +182,36 @@ fn strip_frontmatter(source: &str) -> &str {
             continue;
         }
         if line != "---" {
-            return &source[at..];
+            return (None, &source[at..]);
         }
+        let mut title = None;
         let mut close = end;
         while close < source.len() {
             let cend = source[close..].find('\n').map_or(source.len(), |i| close + i + 1);
-            if source[close..cend].trim() == "---" {
-                return &source[cend..];
+            let raw = &source[close..cend];
+            let trimmed = raw.trim();
+            if trimmed == "---" {
+                return (title, &source[cend..]);
+            }
+            if !raw.starts_with([' ', '\t'])
+                && let Some(rest) = trimmed.strip_prefix("title:")
+            {
+                let val = rest.trim();
+                let val = val
+                    .strip_prefix('"')
+                    .and_then(|v| v.strip_suffix('"'))
+                    .or_else(|| val.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                    .unwrap_or(val)
+                    .trim();
+                if !val.is_empty() {
+                    title = Some(val.to_string());
+                }
             }
             close = cend;
         }
-        return &source[at..];
+        return (None, &source[at..]);
     }
-    ""
+    (None, "")
 }
 
 /// Strip a `%%` comment outside double quotes.
@@ -208,7 +230,7 @@ fn strip_comment(line: &str) -> &str {
 
 /// The diagram `source` (a fenced block's text) describes.
 pub fn parse(source: &str, measure: Measure) -> Diagram {
-    let source = strip_frontmatter(source);
+    let (fm_title, source) = strip_frontmatter(source);
     let lines: Vec<&str> = source
         .lines()
         .map(|l| strip_comment(l).trim())
@@ -218,7 +240,7 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
         return Diagram::Unsupported("empty".into());
     };
     let kind = first.split_whitespace().next().unwrap_or("");
-    match kind {
+    let mut diagram = match kind {
         "graph" | "flowchart" => {
             let direction = first.split_whitespace().nth(1).unwrap_or("TB");
             Diagram::Flow(flow(&lines[1..], direction, false, measure))
@@ -233,6 +255,92 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
         "erDiagram" => Diagram::Flow(entities(&lines[1..], measure)),
         "mindmap" => Diagram::Flow(mindmap(source, measure)),
         other => Diagram::Unsupported(other.to_string()),
+    };
+    if let Some(title) = fm_title {
+        apply_title(&mut diagram, title, measure);
+    }
+    diagram
+}
+
+fn apply_title(diagram: &mut Diagram, title: String, measure: Measure) {
+    let (tw, th) = measure(&title);
+    let dy = th + 12.0;
+    match diagram {
+        Diagram::Flow(f) if f.title.is_empty() => {
+            f.title = title;
+            for n in &mut f.nodes {
+                n.y += dy;
+            }
+            for e in &mut f.edges {
+                for p in &mut e.points {
+                    p.1 += dy;
+                }
+                e.label_at.1 += dy;
+            }
+            for g in &mut f.groups {
+                g.rect.1 += dy;
+                g.rect.3 += dy;
+            }
+            f.size = (f.size.0.max(tw + 24.0), f.size.1 + dy);
+        }
+        Diagram::Sequence(s) if s.title.is_empty() => {
+            s.title = title;
+            s.top += dy;
+            for step in &mut s.steps {
+                match step {
+                    Step::Message { y, .. } | Step::Loop { y, .. } => *y += dy,
+                    Step::Note { rect, .. } => {
+                        rect.1 += dy;
+                        rect.3 += dy;
+                    }
+                    Step::Frame { rect, sections, .. } => {
+                        rect.1 += dy;
+                        rect.3 += dy;
+                        for (y, _) in sections {
+                            *y += dy;
+                        }
+                    }
+                }
+            }
+            s.size = (s.size.0.max(tw + 24.0), s.size.1 + dy);
+        }
+        Diagram::Gantt(g) if g.title.is_empty() => {
+            g.title = title;
+            let shift = (dy - g.top + 8.0).max(0.0);
+            g.top += shift;
+            g.bottom += shift;
+            for bar in &mut g.bars {
+                bar.rect.1 += shift;
+                bar.rect.3 += shift;
+            }
+            for (_, t, b) in &mut g.sections {
+                *t += shift;
+                *b += shift;
+            }
+            g.size = (g.size.0.max(tw + 24.0), g.size.1 + shift);
+        }
+        Diagram::Journey(j) if j.title.is_empty() => {
+            j.title = title;
+            let shift = (dy - 4.0).max(0.0);
+            j.scores = (j.scores.0 + shift, j.scores.1 + shift);
+            j.size = (j.size.0.max(tw + 24.0), j.size.1 + shift);
+        }
+        Diagram::Git(g) if g.title.is_empty() => {
+            g.title = title;
+            for (_, y) in &mut g.lanes {
+                *y += dy;
+            }
+            for c in &mut g.commits {
+                c.at.1 += dy;
+            }
+            for (a, b, _) in &mut g.lines {
+                a.1 += dy;
+                b.1 += dy;
+            }
+            g.size = (g.size.0.max(tw + 24.0), g.size.1 + dy);
+        }
+        Diagram::Pie(p) if p.title.is_empty() => p.title = title,
+        _ => {}
     }
 }
 
@@ -1603,7 +1711,7 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             h = h.max(e.label_at.1 + lh / 2.0 + 2.0 + margin);
         }
     }
-    let mut flow = Flow { nodes, edges, groups, size: (w, h) };
+    let mut flow = Flow { title: String::new(), nodes, edges, groups, size: (w, h) };
     if min.0.is_finite() && (min.0 < margin || min.1 < margin) {
         let (dx, dy) = ((margin - min.0).max(0.0), (margin - min.1).max(0.0));
         for n in &mut flow.nodes {
@@ -2068,6 +2176,7 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
         })
     };
     let mut raw = Vec::new();
+    let mut title = String::new();
     let mut numbered = false;
     let mut number = 0;
     for line in lines {
@@ -2085,7 +2194,11 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                 numbered = true;
                 continue;
             }
-            "activate" | "deactivate" | "title" | "box" => continue,
+            "title" => {
+                title = line[word.len()..].trim().trim_start_matches(':').trim().to_string();
+                continue;
+            }
+            "activate" | "deactivate" | "box" => continue,
             "loop" | "alt" | "opt" | "par" | "critical" | "break" | "rect" => {
                 raw.push(Raw::Open(word.to_string(), line[word.len()..].trim().to_string()));
                 continue;
@@ -2145,7 +2258,8 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     let spacing = (widest + 40.0).clamp(boxes.iter().map(|b| b.0).fold(0.0, f32::max) + 30.0, 420.0).max(120.0);
     let margin = 16.0 + boxes.first().map_or(0.0, |b| b.0 / 2.0);
     let xs: Vec<f32> = (0..lanes.len()).map(|i| margin + i as f32 * spacing).collect();
-    let mut y = head + 24.0;
+    let top = if title.is_empty() { 0.0 } else { measure(&title).1 + 12.0 };
+    let mut y = top + head + 24.0;
     let mut steps = Vec::new();
     let mut frames: Vec<Open> = Vec::new();
     let touch = |frames: &mut Vec<Open>, x0: f32, x1: f32| {
@@ -2259,8 +2373,9 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
             Step::Note { rect, .. } | Step::Frame { rect, .. } => rect.2 + 12.0,
             Step::Message { .. } => 0.0,
         })
-        .fold(width, f32::max);
-    Sequence { lanes, steps, head, size: (right, y + 16.0 + head + 12.0) }
+        .fold(width, f32::max)
+        .max(if title.is_empty() { 0.0 } else { measure(&title).0 + 24.0 });
+    Sequence { title, top, lanes, steps, head, size: (right, y + 16.0 + head + 12.0) }
 }
 
 /// Width of a Gantt chart's time axis.
@@ -2976,6 +3091,7 @@ fn journey(lines: &[&str], measure: Measure) -> Journey {
 
 #[derive(Debug)]
 pub struct Git {
+    pub title: String,
     /// Branch names and their lane's y, in the order they were made.
     pub lanes: Vec<(String, f32)>,
     pub commits: Vec<Commit>,
@@ -3139,7 +3255,7 @@ fn git(lines: &[&str], measure: Measure) -> Git {
         .iter()
         .map(|c| c.at.1 + 11.0 + measure(&c.label).1 + 8.0)
         .fold(top + lanes.len() as f32 * LANE + 16.0, f32::max);
-    Git { lanes, commits, lines: lines_out, size: (width, height) }
+    Git { title: String::new(), lanes, commits, lines: lines_out, size: (width, height) }
 }
 
 fn pie(lines: &[&str]) -> Pie {
@@ -3455,11 +3571,17 @@ mod tests {
     #[test]
     fn frontmatter_is_skipped_and_quoted_percent_is_kept() {
         let flow = flow_of("---\ntitle: Demo\n---\nflowchart LR\nA[\"100%% ready\"] --> B %% trailing comment");
+        assert_eq!(flow.title, "Demo");
         assert_eq!(node(&flow, "A").label, "100%% ready");
         assert_eq!(flow.nodes.len(), 2);
         assert!(node(&flow, "A").x < node(&flow, "B").x);
-        let map = flow_of("---\ntitle: Map\n---\nmindmap\n  root\n    child");
+        assert!(node(&flow, "A").y - node(&flow, "A").h / 2.0 >= measure("Demo").1 + 12.0);
+        let map = flow_of("---\ntitle: \"Map Title\"\n---\nmindmap\n  root\n    child");
+        assert_eq!(map.title, "Map Title");
         assert_eq!(map.nodes.len(), 2);
+        let Diagram::Sequence(seq) = parse("sequenceDiagram\ntitle Login flow\nA->>B: hi", &measure) else { panic!() };
+        assert_eq!(seq.title, "Login flow");
+        assert!(seq.top > 0.0);
     }
 
     #[test]
