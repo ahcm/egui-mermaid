@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - Parse: strip leading YAML frontmatter (`--- ... ---`) and keep `%%` inside
   quoted labels.
