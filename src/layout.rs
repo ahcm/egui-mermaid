@@ -3396,15 +3396,18 @@ pub fn split(text: &str) -> Vec<(bool, &str)> {
     while at < text.len() {
         let line_end = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
         let line = text[at..line_end].trim();
-        let fence: String = line.chars().take_while(|&c| c == '`' || c == '~').collect();
-        if fence.len() >= 3 && line[fence.len()..].trim() == "mermaid" {
+        let fence_char = line.chars().next().filter(|&c| c == '`' || c == '~');
+        let fence_len = fence_char.map_or(0, |fc| line.chars().take_while(|&c| c == fc).count());
+        let lang = line[fence_len..].trim().split_whitespace().next().unwrap_or("");
+        if fence_len >= 3 && lang.eq_ignore_ascii_case("mermaid") {
+            let fc = fence_char.unwrap();
             let body = line_end;
             let mut close = body;
             let mut found = None;
             while close < text.len() {
                 let end = text[close..].find('\n').map_or(text.len(), |i| close + i + 1);
                 let candidate = text[close..end].trim();
-                if candidate.len() >= fence.len() && candidate.chars().all(|c| c == fence.chars().next().unwrap()) {
+                if candidate.len() >= fence_len && candidate.chars().all(|c| c == fc) {
                     found = Some((close, end));
                     break;
                 }
@@ -4208,5 +4211,9 @@ mod tests {
         let parts = split(text);
         assert_eq!(parts, [(false, "Here:\n\n"), (true, "graph TD\nA-->B\n"), (false, "After.\n```mermaid\ngraph TD\nC")]);
         assert_eq!(split("plain"), [(false, "plain")]);
+        // Case-insensitive info string, trailing attributes, and no mixed fence chars.
+        assert_eq!(split("```Mermaid title=x\ngraph LR\nA-->B\n```\n"), [(true, "graph LR\nA-->B\n")]);
+        assert_eq!(split("~~~mermaid\npie\n~~~\n"), [(true, "pie\n")]);
+        assert_eq!(split("`~`mermaid\npie\n`~`\n"), [(false, "`~`mermaid\npie\n`~`\n")]);
     }
 }
