@@ -1131,12 +1131,16 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         })
         .collect();
     // Edges without self-loops; back edges found by DFS are turned round.
+    // Start DFS from true sources (in_deg == 0) first, then declaration order,
+    // so entry nodes stay at the top even when declared after cycle nodes.
     let mut state = vec![0u8; n];
     let mut reversed = vec![false; graph.edges.len()];
     let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_deg = vec![0usize; n];
     for (k, e) in graph.edges.iter().enumerate() {
         if e.0 != e.1 {
             out[e.0].push(k);
+            in_deg[e.1] += 1;
         }
     }
     fn visit(v: usize, out: &[Vec<usize>], edges: &[(usize, usize, String, Line, Head, bool)], state: &mut [u8], reversed: &mut [bool]) {
@@ -1151,7 +1155,9 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
         state[v] = 2;
     }
-    for v in 0..n {
+    let mut roots: Vec<usize> = (0..n).collect();
+    roots.sort_by_key(|&v| (in_deg[v] > 0, v));
+    for v in roots {
         if state[v] == 0 {
             visit(v, &out, &graph.edges, &mut state, &mut reversed);
         }
@@ -4286,6 +4292,16 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn cycle_removal_starts_from_sources_regardless_of_declaration_order() {
+        let flow = flow_of("flowchart LR\nC --> B\nB --> C\nA --> B");
+        assert!(node(&flow, "A").x < node(&flow, "B").x && node(&flow, "B").x < node(&flow, "C").x);
+        // Entry source declared last still drives A -> B -> C -> D with D -> B as back edge.
+        let flow = flow_of("flowchart LR\nD --> B\nB --> C --> D\nA --> B");
+        let xs: Vec<f32> = ["A", "B", "C", "D"].iter().map(|id| node(&flow, id).x).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
     }
 
     #[test]
