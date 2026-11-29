@@ -1662,23 +1662,103 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             x += all_size[v].0;
         }
     }
-    for _ in 0..8 {
-        for layer in &layers {
-            let wanted: Vec<f32> = layer
-                .iter()
-                .map(|&v| {
-                    let linked: Vec<usize> = up[v].iter().chain(&down[v]).copied().collect();
-                    if linked.is_empty() { cross[v] } else { linked.iter().map(|&u| cross[u]).sum::<f32>() / linked.len() as f32 }
-                })
-                .collect();
-            let mut placed = wanted.clone();
-            for i in 1..layer.len() {
-                let min = placed[i - 1] + (all_size[layer[i - 1]].0 + all_size[layer[i]].0) / 2.0 + cross_space(layer[i - 1], layer[i]);
-                placed[i] = placed[i].max(min);
+    // Alternating downward/upward sweeps using Pool Adjacent Violators for
+    // exact L2-optimal placement per layer; dummy-to-dummy chains weight higher
+    // so multi-rank edges stay straight.
+    for sweep in 0..12 {
+        let range: Vec<usize> = if sweep % 2 == 0 { (0..ranks).collect() } else { (0..ranks).rev().collect() };
+        for r in range {
+            let layer = &layers[r];
+            if layer.is_empty() {
+                continue;
             }
-            let shift = wanted.iter().sum::<f32>() / wanted.len().max(1) as f32 - placed.iter().sum::<f32>() / placed.len().max(1) as f32;
-            for (i, &v) in layer.iter().enumerate() {
-                cross[v] = placed[i] + shift;
+            let mut wanted = Vec::with_capacity(layer.len());
+            let mut weights = Vec::with_capacity(layer.len());
+            for &v in layer {
+                let mut sum_w = 0.0f32;
+                let mut sum_x = 0.0f32;
+                for &u in up[v].iter().chain(&down[v]) {
+                    let lw = match (v >= n, u >= n) {
+                        (true, true) => 8.0,
+                        (true, false) | (false, true) => 2.0,
+                        (false, false) => 1.0,
+                    };
+                    sum_w += lw;
+                    sum_x += lw * cross[u];
+                }
+                if sum_w > 0.0 {
+                    wanted.push(sum_x / sum_w);
+                    weights.push(if v >= n { 4.0 } else { sum_w.min(4.0) });
+                } else {
+                    wanted.push(cross[v]);
+                    weights.push(0.25);
+                }
+            }
+            let mut blocks: Vec<(usize, usize, f32, f32)> = Vec::with_capacity(layer.len());
+            let mut off = 0.0f32;
+            for i in 0..layer.len() {
+                if i > 0 {
+                    off += (all_size[layer[i - 1]].0 + all_size[layer[i]].0) / 2.0 + cross_space(layer[i - 1], layer[i]);
+                }
+                let w = weights[i];
+                blocks.push((i, i + 1, w * (wanted[i] - off), w));
+                while blocks.len() >= 2 {
+                    let len = blocks.len();
+                    let (a, b) = (blocks[len - 2], blocks[len - 1]);
+                    if a.2 / a.3 > b.2 / b.3 {
+                        blocks.pop();
+                        blocks[len - 2] = (a.0, b.1, a.2 + b.2, a.3 + b.3);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let mut off = 0.0f32;
+            let mut bi = 0;
+            for i in 0..layer.len() {
+                if i > 0 {
+                    off += (all_size[layer[i - 1]].0 + all_size[layer[i]].0) / 2.0 + cross_space(layer[i - 1], layer[i]);
+                }
+                while i >= blocks[bi].1 {
+                    bi += 1;
+                }
+                cross[layer[i]] = blocks[bi].2 / blocks[bi].3 + off;
+            }
+        }
+    }
+    // Align multi-dummy chains onto a single straight line whenever feasible.
+    let mut layer_pos = vec![0usize; total];
+    for layer in &layers {
+        for (i, &v) in layer.iter().enumerate() {
+            layer_pos[v] = i;
+        }
+    }
+    for chain in &chains {
+        let dummies = &chain[1..chain.len() - 1];
+        if dummies.len() < 2 {
+            continue;
+        }
+        let mut lo = f32::NEG_INFINITY;
+        let mut hi = f32::INFINITY;
+        let mut sum = 0.0f32;
+        for &d in dummies {
+            let r = all_rank[d];
+            let i = layer_pos[d];
+            let layer = &layers[r];
+            if i > 0 {
+                let prev = layer[i - 1];
+                lo = lo.max(cross[prev] + (all_size[prev].0 + all_size[d].0) / 2.0 + cross_space(prev, d));
+            }
+            if i + 1 < layer.len() {
+                let next = layer[i + 1];
+                hi = hi.min(cross[next] - (all_size[d].0 + all_size[next].0) / 2.0 - cross_space(d, next));
+            }
+            sum += cross[d];
+        }
+        if lo <= hi {
+            let aligned = (sum / dummies.len() as f32).clamp(lo, hi);
+            for &d in dummies {
+                cross[d] = aligned;
             }
         }
     }
@@ -4490,6 +4570,20 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn balanced_coordinates_center_trees_and_keep_long_edges_straight() {
+        let flow = flow_of("flowchart TD\nR --> A\nR --> B\nR --> C");
+        let (r, a, b, c) = (node(&flow, "R"), node(&flow, "A"), node(&flow, "B"), node(&flow, "C"));
+        assert!((r.x - b.x).abs() < 1.0, "root {} should center over middle child {}", r.x, b.x);
+        assert!(((b.x - a.x) - (c.x - b.x)).abs() < 1.0, "children should be symmetric");
+        // Long edge A --> E spanning 3 intermediate ranks keeps its inner dummy segments collinear.
+        let flow = flow_of("flowchart LR\nA --> B --> C --> D --> E\nA --> E");
+        let long = &flow.edges[4].points;
+        assert!(long.len() >= 6);
+        let ys: Vec<f32> = long[1..long.len() - 1].iter().map(|p| p.1).collect();
+        assert!(ys.windows(2).all(|w| (w[0] - w[1]).abs() < 1.0), "dummy chain bent: {ys:?}");
     }
 
     #[test]
