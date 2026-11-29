@@ -21,6 +21,7 @@ pub enum Diagram {
     Gantt(Gantt),
     Journey(Journey),
     Git(Git),
+    Timeline(Timeline),
     Unsupported(String),
 }
 
@@ -255,6 +256,7 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
         "gantt" => Diagram::Gantt(gantt(&lines[1..], measure, today())),
         "journey" => Diagram::Journey(journey(&lines[1..], measure)),
         "gitGraph" => Diagram::Git(git(&lines[1..], measure)),
+        "timeline" => Diagram::Timeline(timeline(&lines[1..], measure)),
         "classDiagram" | "classDiagram-v2" => Diagram::Flow(classes(&lines[1..], measure)),
         "erDiagram" => Diagram::Flow(entities(&lines[1..], measure)),
         "mindmap" => Diagram::Flow(mindmap(source, measure)),
@@ -352,6 +354,23 @@ fn apply_title(diagram: &mut Diagram, title: String, measure: Measure) {
             g.size = (g.size.0.max(tw + 24.0), g.size.1 + dy);
         }
         Diagram::Pie(p) if p.title.is_empty() => p.title = title,
+        Diagram::Timeline(t) if t.title.is_empty() => {
+            t.title = title;
+            t.axis_y += dy;
+            for (_, _, _, y0, y1) in &mut t.sections {
+                *y0 += dy;
+                *y1 += dy;
+            }
+            for p in &mut t.periods {
+                p.rect.1 += dy;
+                p.rect.3 += dy;
+                for (_, r) in &mut p.events {
+                    r.1 += dy;
+                    r.3 += dy;
+                }
+            }
+            t.size = (t.size.0.max(tw + 24.0), t.size.1 + dy);
+        }
         _ => {}
     }
 }
@@ -3371,6 +3390,112 @@ fn git(lines: &[&str], measure: Measure) -> Git {
     Git { title: String::new(), lanes, commits, lines: lines_out, size: (width, height) }
 }
 
+#[derive(Debug)]
+pub struct Timeline {
+    pub title: String,
+    pub size: (f32, f32),
+    /// Section name, x0, x1, y0, y1.
+    pub sections: Vec<(String, f32, f32, f32, f32)>,
+    pub periods: Vec<Period>,
+    pub axis_y: f32,
+}
+
+#[derive(Debug)]
+pub struct Period {
+    pub label: String,
+    pub rect: (f32, f32, f32, f32),
+    pub section: usize,
+    pub events: Vec<(String, (f32, f32, f32, f32))>,
+}
+
+/// `timeline`: periods left to right under optional `section` bands, each with
+/// stacked event cards below an axis line.
+fn timeline(lines: &[&str], measure: Measure) -> Timeline {
+    let mut title = String::new();
+    let mut sections: Vec<String> = Vec::new();
+    let mut raw: Vec<(String, usize, Vec<String>)> = Vec::new();
+    for &line in lines {
+        let word = line.split_whitespace().next().unwrap_or("");
+        if word == "title" {
+            title = label(line[word.len()..].trim());
+            continue;
+        }
+        if word == "section" {
+            sections.push(label(line[word.len()..].trim()));
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(':') {
+            if let Some(last) = raw.last_mut() {
+                for ev in rest.split(':').map(label).filter(|s| !s.is_empty()) {
+                    last.2.push(ev);
+                }
+            }
+            continue;
+        }
+        if sections.is_empty() {
+            sections.push(String::new());
+        }
+        let sec = sections.len() - 1;
+        let mut parts = line.split(':');
+        let period = label(parts.next().unwrap_or(""));
+        if period.is_empty() {
+            continue;
+        }
+        let events: Vec<String> = parts.map(label).filter(|s| !s.is_empty()).collect();
+        raw.push((period, sec, events));
+    }
+    let has_sections = sections.iter().any(|s| !s.is_empty());
+    let mut y = if title.is_empty() { 12.0 } else { measure(&title).1 + 20.0 };
+    let sec_y0 = y;
+    let sec_y1 = sec_y0 + 24.0;
+    if has_sections {
+        y = sec_y1 + 12.0;
+    }
+    let period_h = raw.iter().map(|(p, _, _)| measure(p).1 + 16.0).fold(30.0_f32, f32::max);
+    let period_y0 = y;
+    let period_y1 = period_y0 + period_h;
+    let axis_y = period_y1 + 14.0;
+    let events_y0 = axis_y + 14.0;
+    let gap = 14.0;
+    let mut x = 16.0;
+    let mut periods = Vec::with_capacity(raw.len());
+    let mut sec_bounds: Vec<(f32, f32)> = vec![(f32::INFINITY, f32::NEG_INFINITY); sections.len()];
+    let mut max_y = axis_y + 16.0;
+    for (p_label, sec, evs) in raw {
+        let col_w = evs
+            .iter()
+            .map(|e| measure(e).0)
+            .chain(std::iter::once(measure(&p_label).0))
+            .fold(96.0_f32, f32::max)
+            + 24.0;
+        let prect = (x, period_y0, x + col_w, period_y1);
+        sec_bounds[sec].0 = sec_bounds[sec].0.min(x);
+        sec_bounds[sec].1 = sec_bounds[sec].1.max(x + col_w);
+        let mut ey = events_y0;
+        let mut events = Vec::with_capacity(evs.len());
+        for ev in evs {
+            let eh = measure(&ev).1 + 14.0;
+            events.push((ev, (x, ey, x + col_w, ey + eh)));
+            ey += eh + 10.0;
+            max_y = max_y.max(ey);
+        }
+        periods.push(Period { label: p_label, rect: prect, section: sec, events });
+        x += col_w + gap;
+    }
+    let section_bands: Vec<(String, f32, f32, f32, f32)> = if has_sections {
+        sections
+            .into_iter()
+            .zip(sec_bounds)
+            .filter(|(_, (x0, x1))| x0.is_finite() && x1.is_finite())
+            .map(|(name, (x0, x1))| (name, x0, x1, sec_y0, sec_y1))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let width = (x + 16.0).max(if title.is_empty() { 120.0 } else { measure(&title).0 + 32.0 });
+    Timeline { title, size: (width, max_y + 8.0), sections: section_bands, periods, axis_y }
+}
+
 fn pie(lines: &[&str]) -> Pie {
     let mut title = lines[0].trim_start_matches("pie").trim().trim_start_matches("showData").trim().trim_start_matches("title").trim().to_string();
     let mut slices = Vec::new();
@@ -3446,6 +3571,30 @@ mod tests {
             Diagram::Gantt(g) => g,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_timeline_lays_out_sections_periods_and_continuation_events() {
+        let Diagram::Timeline(tl) = parse(
+            "timeline
+            title History
+            section Early
+                2002 : LinkedIn
+                2004 : Facebook
+                     : Google
+            section Mobile
+                2006 : Twitter : First tweet",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(tl.title, "History");
+        assert_eq!(tl.sections.len(), 2);
+        assert_eq!(tl.periods.len(), 3);
+        assert_eq!(tl.periods[1].events.len(), 2);
+        assert_eq!(tl.periods[2].events.len(), 2);
+        assert!(tl.periods[0].rect.2 < tl.periods[1].rect.0 && tl.periods[1].rect.2 < tl.periods[2].rect.0);
+        assert!(tl.periods[1].events[0].1.3 < tl.periods[1].events[1].1.1);
     }
 
     #[test]

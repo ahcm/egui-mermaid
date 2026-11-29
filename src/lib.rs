@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 pub use layout::split;
-use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Sequence, Shape, Step};
+use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Sequence, Shape, Step, Timeline};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2, epaint::PathShape};
 
 /// Font size of diagram labels before scaling.
@@ -66,6 +66,7 @@ fn cached(ui: &egui::Ui, source: &str) -> (Arc<Diagram>, (f32, f32)) {
         Diagram::Gantt(g) => g.size,
         Diagram::Journey(j) => j.size,
         Diagram::Git(g) => g.size,
+        Diagram::Timeline(t) => t.size,
         Diagram::Unsupported(_) => (0.0, 0.0),
     };
     if let Ok(mut map) = cache.0.lock() {
@@ -97,6 +98,7 @@ pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String
             Diagram::Gantt(g) => canvas.gantt(g),
             Diagram::Journey(j) => canvas.journey(j),
             Diagram::Git(g) => canvas.git(g),
+            Diagram::Timeline(t) => canvas.timeline(t),
             Diagram::Unsupported(_) => {}
         }
         response
@@ -602,6 +604,43 @@ impl Canvas {
             }
             if !commit.tag.is_empty() {
                 self.tag(at - Vec2::new(0.0, r + 9.0 * self.scale), &commit.tag);
+            }
+        }
+    }
+
+    fn timeline(&self, tl: &Timeline) {
+        if !tl.title.is_empty() {
+            self.text(self.at((tl.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &tl.title);
+        }
+        for (i, (name, x0, x1, y0, y1)) in tl.sections.iter().enumerate() {
+            let rect = self.rect((*x0, *y0, *x1, *y1));
+            self.painter.rect_filled(rect, 3.0, PALETTE[i % PALETTE.len()].gamma_multiply(0.55));
+            if !name.is_empty() {
+                self.text(rect.center(), Align2::CENTER_CENTER, name);
+            }
+        }
+        let axis_start = self.at((12.0, tl.axis_y));
+        let axis_end = self.at((tl.size.0 - 12.0, tl.axis_y));
+        self.path(&[axis_start, axis_end], Line::Solid, self.line());
+        self.head(axis_start, axis_end, Head::Arrow, self.line());
+        for period in &tl.periods {
+            let color = PALETTE[period.section % PALETTE.len()];
+            let prect = self.rect(period.rect);
+            let cx = (period.rect.0 + period.rect.2) / 2.0;
+            let bottom = period.events.last().map_or(tl.axis_y, |(_, r)| r.1);
+            self.painter.extend(egui::Shape::dashed_line(
+                &[self.at((cx, period.rect.3)), self.at((cx, bottom))],
+                Stroke::new(1.0_f32, self.line()),
+                4.0 * self.scale,
+                4.0 * self.scale,
+            ));
+            self.painter.rect(prect, 4.0, color.gamma_multiply(0.35), Stroke::new(1.4_f32, color), egui::StrokeKind::Inside);
+            self.text(prect.center(), Align2::CENTER_CENTER, &period.label);
+            self.painter.circle_filled(self.at((cx, tl.axis_y)), 4.0 * self.scale, color);
+            for (ev, erect) in &period.events {
+                let r = self.rect(*erect);
+                self.painter.rect(r, 3.0, self.fill(), Stroke::new(1.2_f32, color), egui::StrokeKind::Inside);
+                self.text(r.center(), Align2::CENTER_CENTER, ev);
             }
         }
     }
