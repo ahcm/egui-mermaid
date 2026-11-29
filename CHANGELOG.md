@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `diagram()`: cache laid-out diagrams per egui context across repaint frames.
+- Flowcharts: apply `classDef`, `class`, `style`, and `:::class` colours to
+  nodes and subgraphs with automatic contrasting text.
+- Titles: render YAML frontmatter `title:` across all diagram kinds and
+  `title` directives in sequence diagrams.
+- Sequence diagrams: support activation bars (`activate`/`deactivate`,
+  `->>+`/`-->>-`) and `box ... end` participant groups.
+- `split()`: require matching fence characters and accept case-insensitive
+  `mermaid` info strings with trailing attributes.
+- Add `timeline`, `quadrantChart`, `xychart-beta` (`xychart`), and `kanban`
+  diagrams.
+
 ## 0.1.4
 
 - Parse: strip leading YAML frontmatter (`--- ... ---`) and keep `%%` inside

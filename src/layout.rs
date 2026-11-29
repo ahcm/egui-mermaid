@@ -1,6 +1,7 @@
 //! Mermaid source parsed and laid out without egui: flowcharts (`graph`,
 //! `flowchart`), state, class and entity-relationship diagrams and mind maps
-//! (drawn as flowcharts), sequence, pie, Gantt, journey and git diagrams.
+//! (drawn as flowcharts), sequence, pie, Gantt, journey, git, timeline,
+//! quadrant, XY chart and kanban diagrams.
 //! Other kinds come back as [`Diagram::Unsupported`]. Coordinates are in
 //! points before scaling, origin top left.
 //!
@@ -3955,7 +3956,7 @@ pub fn split(text: &str) -> Vec<(bool, &str)> {
         let line = text[at..line_end].trim();
         let fence_char = line.chars().next().filter(|&c| c == '`' || c == '~');
         let fence_len = fence_char.map_or(0, |fc| line.chars().take_while(|&c| c == fc).count());
-        let lang = line[fence_len..].trim().split_whitespace().next().unwrap_or("");
+        let lang = line[fence_len..].split_whitespace().next().unwrap_or("");
         if fence_len >= 3 && lang.eq_ignore_ascii_case("mermaid") {
             let fc = fence_char.unwrap();
             let body = line_end;

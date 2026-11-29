@@ -5,10 +5,13 @@
 ![Flowchart, sequence, Gantt and pie diagrams](screenshots/demo.png)
 
 Drawn: flowcharts (`graph`, `flowchart`; shapes, subgraphs with local `direction` and
-edges, edge labels, dotted, thick and invisible lines), state, class and entity-relationship diagrams and mind maps (drawn as flowcharts),
-sequence diagrams (notes, `loop`/`alt` frames), Gantt charts (`dateFormat`, `axisFormat`,
-`tickInterval`, `todayMarker`, `after`, durations), user journeys, git graphs and pie charts. Other kinds are reported as
-unsupported. Flowcharts use a layered (Sugiyama) layout.
+edges, `classDef`/`style`/`:::class` colours, edge labels, dotted, thick and invisible
+lines), state, class and entity-relationship diagrams and mind maps (drawn as flowcharts),
+sequence diagrams (notes, `loop`/`alt` frames, activation bars, `box` participant groups),
+Gantt charts (`dateFormat`, `axisFormat`, `tickInterval`, `todayMarker`, `after`,
+durations), user journeys, git graphs, pie charts, timelines, quadrant charts, XY charts
+(`xychart-beta`) and kanban boards. Other kinds are reported as unsupported. Flowcharts
+use a layered (Sugiyama) layout.
 
 ## Use
 

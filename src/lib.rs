@@ -30,7 +30,7 @@ const PALETTE: [Color32; 10] = [
 ];
 
 /// Kinds [`diagram`] draws, for messages about the others.
-pub const SUPPORTED: &str = "flowcharts, state, class, entity-relationship, mind-map, sequence, pie, Gantt, journey and git diagrams";
+pub const SUPPORTED: &str = "flowcharts, state, class, entity-relationship, mind-map, sequence, pie, Gantt, journey, git, timeline, quadrant, XY chart and kanban diagrams";
 
 /// `source` laid out with the label font of `ui`.
 pub fn parse(ui: &egui::Ui, source: &str) -> Diagram {
@@ -43,9 +43,11 @@ pub fn parse(ui: &egui::Ui, source: &str) -> Diagram {
     layout::parse(source, &measure)
 }
 
+type CacheEntry = (String, Arc<Diagram>, (f32, f32));
+
 /// Per-context layout cache so hover/scroll repaints skip re-parsing and layout.
 #[derive(Clone, Default)]
-struct LayoutCache(Arc<Mutex<HashMap<u64, (String, Arc<Diagram>, (f32, f32))>>>);
+struct LayoutCache(Arc<Mutex<HashMap<u64, CacheEntry>>>);
 
 fn cached(ui: &egui::Ui, source: &str) -> (Arc<Diagram>, (f32, f32)) {
     let mut hasher = DefaultHasher::new();
