@@ -23,6 +23,8 @@ pub enum Diagram {
     Git(Git),
     Timeline(Timeline),
     Quadrant(Quadrant),
+    XyChart(XyChart),
+    Kanban(Kanban),
     Unsupported(String),
 }
 
@@ -259,6 +261,8 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
         "gitGraph" => Diagram::Git(git(&lines[1..], measure)),
         "timeline" => Diagram::Timeline(timeline(&lines[1..], measure)),
         "quadrantChart" => Diagram::Quadrant(quadrant(&lines[1..], measure)),
+        "xychart-beta" | "xychart" => Diagram::XyChart(xychart(&lines[1..], measure)),
+        "kanban" => Diagram::Kanban(kanban(source, measure)),
         "classDiagram" | "classDiagram-v2" => Diagram::Flow(classes(&lines[1..], measure)),
         "erDiagram" => Diagram::Flow(entities(&lines[1..], measure)),
         "mindmap" => Diagram::Flow(mindmap(source, measure)),
@@ -381,6 +385,36 @@ fn apply_title(diagram: &mut Diagram, title: String, measure: Measure) {
                 p.at.1 += dy;
             }
             q.size = (q.size.0.max(tw + 24.0), q.size.1 + dy);
+        }
+        Diagram::XyChart(xy) if xy.title.is_empty() => {
+            xy.title = title;
+            xy.plot.1 += dy;
+            xy.plot.3 += dy;
+            for (y, _) in &mut xy.y_ticks {
+                *y += dy;
+            }
+            for (r, _) in &mut xy.bars {
+                r.1 += dy;
+                r.3 += dy;
+            }
+            for (pts, _) in &mut xy.lines {
+                for p in pts {
+                    p.1 += dy;
+                }
+            }
+            xy.size = (xy.size.0.max(tw + 24.0), xy.size.1 + dy);
+        }
+        Diagram::Kanban(k) if k.title.is_empty() => {
+            k.title = title;
+            for col in &mut k.columns {
+                col.rect.1 += dy;
+                col.rect.3 += dy;
+                for card in &mut col.cards {
+                    card.rect.1 += dy;
+                    card.rect.3 += dy;
+                }
+            }
+            k.size = (k.size.0.max(tw + 24.0), k.size.1 + dy);
         }
         _ => {}
     }
@@ -3602,6 +3636,298 @@ fn quadrant(lines: &[&str], measure: Measure) -> Quadrant {
     Quadrant { title, size: (right, bottom), plot, x_axis, y_axis, quadrants, points }
 }
 
+#[derive(Debug)]
+pub struct XyChart {
+    pub title: String,
+    pub size: (f32, f32),
+    pub plot: (f32, f32, f32, f32),
+    pub x_title: String,
+    pub y_title: String,
+    pub x_labels: Vec<(f32, String)>,
+    pub y_ticks: Vec<(f32, String)>,
+    /// Bars as `(rect, series_index)`.
+    pub bars: Vec<((f32, f32, f32, f32), usize)>,
+    /// Line series as `(points, series_index)`.
+    pub lines: Vec<(Vec<(f32, f32)>, usize)>,
+}
+
+/// `xychart-beta` / `xychart`: categorical/numeric x-axis with grouped `bar`
+/// and `line` series.
+fn xychart(lines: &[&str], measure: Measure) -> XyChart {
+    let mut title = String::new();
+    let mut x_title = String::new();
+    let mut y_title = String::new();
+    let mut x_cats: Vec<String> = Vec::new();
+    let mut y_range: Option<(f64, f64)> = None;
+    let mut bar_series: Vec<Vec<f64>> = Vec::new();
+    let mut line_series: Vec<Vec<f64>> = Vec::new();
+    let parse_nums = |s: &str| -> Vec<f64> {
+        let Some(open) = s.find('[') else { return Vec::new() };
+        let Some(close) = s[open + 1..].find(']') else { return Vec::new() };
+        s[open + 1..open + 1 + close].split(',').filter_map(|p| p.trim().parse::<f64>().ok()).collect()
+    };
+    fn strip_quoted_prefix(s: &str) -> (String, &str) {
+        let s = s.trim();
+        if let Some(inner) = s.strip_prefix('"')
+            && let Some(end) = inner.find('"')
+        {
+            return (label(&inner[..end]), inner[end + 1..].trim());
+        }
+        (String::new(), s)
+    }
+    for &line in lines {
+        let word = line.split_whitespace().next().unwrap_or("");
+        let rest = line[word.len()..].trim();
+        match word {
+            "title" => title = label(rest),
+            "x-axis" => {
+                let (xt, after) = strip_quoted_prefix(rest);
+                if !xt.is_empty() {
+                    x_title = xt;
+                }
+                if let Some(open) = after.find('[')
+                    && let Some(close) = after[open + 1..].find(']')
+                {
+                    x_cats = after[open + 1..open + 1 + close].split(',').map(label).filter(|s| !s.is_empty()).collect();
+                } else if let Some((a, b)) = after.split_once("-->")
+                    && let (Ok(lo), Ok(hi)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>())
+                {
+                    x_cats = (0..=4).map(|i| format_num(lo + (hi - lo) * i as f64 / 4.0)).collect();
+                } else if x_title.is_empty() && !after.is_empty() {
+                    x_title = label(after);
+                }
+            }
+            "y-axis" => {
+                let (yt, after) = strip_quoted_prefix(rest);
+                if !yt.is_empty() {
+                    y_title = yt;
+                }
+                if let Some((a, b)) = after.split_once("-->")
+                    && let (Ok(lo), Ok(hi)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>())
+                {
+                    y_range = Some((lo.min(hi), lo.max(hi)));
+                } else if y_title.is_empty() && !after.is_empty() {
+                    y_title = label(after);
+                }
+            }
+            "bar" => {
+                let vals = parse_nums(rest);
+                if !vals.is_empty() {
+                    bar_series.push(vals);
+                }
+            }
+            "line" => {
+                let vals = parse_nums(rest);
+                if !vals.is_empty() {
+                    line_series.push(vals);
+                }
+            }
+            _ => {}
+        }
+    }
+    let count = x_cats
+        .len()
+        .max(bar_series.iter().map(Vec::len).max().unwrap_or(0))
+        .max(line_series.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
+    if x_cats.len() < count {
+        for i in x_cats.len()..count {
+            x_cats.push((i + 1).to_string());
+        }
+    }
+    let all_vals = bar_series.iter().chain(&line_series).flat_map(|s| s.iter().copied());
+    let (y_min, mut y_max) = match y_range {
+        Some(r) => r,
+        None => {
+            let lo = all_vals.clone().fold(f64::INFINITY, f64::min);
+            let hi = all_vals.fold(f64::NEG_INFINITY, f64::max);
+            if lo.is_finite() && hi.is_finite() {
+                (if !bar_series.is_empty() { lo.min(0.0) } else { lo }, hi)
+            } else {
+                (0.0, 100.0)
+            }
+        }
+    };
+    if (y_max - y_min).abs() < 1e-9 {
+        y_max = y_min + 1.0;
+    }
+    let tick_count = 5usize;
+    let tick_labels: Vec<String> = (0..tick_count).map(|i| format_num(y_min + (y_max - y_min) * i as f64 / (tick_count - 1) as f64)).collect();
+    let tick_w = tick_labels.iter().map(|t| measure(t).0).fold(24.0_f32, f32::max);
+    let left = tick_w + 20.0 + if y_title.is_empty() { 0.0 } else { 18.0 };
+    let top = if title.is_empty() { 16.0 } else { measure(&title).1 + 22.0 } + if y_title.is_empty() { 0.0 } else { 16.0 };
+    let cat_w = x_cats.iter().map(|c| measure(c).0 + 16.0).fold(52.0_f32, f32::max);
+    let plot_w = (count as f32 * cat_w).max(360.0);
+    let plot_h = 240.0_f32;
+    let plot = (left, top, left + plot_w, top + plot_h);
+    let y_of = |v: f64| -> f32 {
+        let t = ((v - y_min) / (y_max - y_min)).clamp(0.0, 1.0) as f32;
+        plot.3 - t * plot_h
+    };
+    let y_ticks: Vec<(f32, String)> = tick_labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, t)| (plot.3 - plot_h * i as f32 / (tick_count - 1) as f32, t))
+        .collect();
+    let slot_w = plot_w / count as f32;
+    let x_labels: Vec<(f32, String)> = x_cats.into_iter().enumerate().map(|(i, c)| (plot.0 + (i as f32 + 0.5) * slot_w, c)).collect();
+    let baseline = y_of(0.0_f64.clamp(y_min, y_max));
+    let mut bars = Vec::new();
+    let n_bars = bar_series.len();
+    if n_bars > 0 {
+        let group_w = (slot_w * 0.68).max(8.0);
+        let bw = group_w / n_bars as f32;
+        for (si, series) in bar_series.iter().enumerate() {
+            for (ci, &val) in series.iter().enumerate() {
+                let x0 = plot.0 + (ci as f32 + 0.5) * slot_w - group_w / 2.0 + si as f32 * bw + 1.0;
+                let x1 = (x0 + bw - 2.0).max(x0 + 2.0);
+                let yv = y_of(val);
+                bars.push(((x0, yv.min(baseline), x1, yv.max(baseline)), si));
+            }
+        }
+    }
+    let mut chart_lines = Vec::new();
+    for (si, series) in line_series.iter().enumerate() {
+        let pts: Vec<(f32, f32)> = series.iter().enumerate().map(|(ci, &val)| (plot.0 + (ci as f32 + 0.5) * slot_w, y_of(val))).collect();
+        if !pts.is_empty() {
+            chart_lines.push((pts, n_bars + si));
+        }
+    }
+    let bottom = plot.3 + 28.0 + if x_title.is_empty() { 0.0 } else { 20.0 };
+    let right = (plot.2 + 20.0).max(if title.is_empty() { 0.0 } else { measure(&title).0 + 32.0 });
+    XyChart { title, size: (right, bottom), plot, x_title, y_title, x_labels, y_ticks, bars, lines: chart_lines }
+}
+
+fn format_num(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+#[derive(Debug)]
+pub struct Kanban {
+    pub title: String,
+    pub size: (f32, f32),
+    pub columns: Vec<KanbanColumn>,
+}
+
+#[derive(Debug)]
+pub struct KanbanColumn {
+    pub title: String,
+    pub rect: (f32, f32, f32, f32),
+    pub cards: Vec<KanbanCard>,
+}
+
+#[derive(Debug)]
+pub struct KanbanCard {
+    pub label: String,
+    pub meta: String,
+    /// 0 low, 1 normal, 2 high, 3 very high.
+    pub priority: Option<u8>,
+    pub rect: (f32, f32, f32, f32),
+}
+
+/// `kanban`: columns by top indentation level, stacked task cards beneath with
+/// optional `@{ assigned, ticket, priority }` metadata.
+fn kanban(source: &str, measure: Measure) -> Kanban {
+    let parse_item = |text: &str| -> (String, String, Option<u8>) {
+        let (main, meta_str) = match text.split_once("@{") {
+            Some((a, b)) => (a.trim(), b.trim_end_matches('}').trim()),
+            None => (text.trim(), ""),
+        };
+        let title = if let Some(open) = main.find('[')
+            && main.ends_with(']')
+        {
+            label(&main[open + 1..main.len() - 1])
+        } else {
+            label(main)
+        };
+        let mut parts = Vec::new();
+        let mut priority = None;
+        for entry in meta_str.split(',') {
+            let Some((k, v)) = entry.split_once(':') else { continue };
+            let v = v.trim().trim_matches(['\'', '"']).trim();
+            if v.is_empty() {
+                continue;
+            }
+            match k.trim().to_ascii_lowercase().as_str() {
+                "ticket" | "assigned" => parts.push(v.to_string()),
+                "priority" => {
+                    priority = match v.to_ascii_lowercase().as_str() {
+                        "very high" => Some(3),
+                        "high" => Some(2),
+                        "low" | "very low" => Some(0),
+                        _ => Some(1),
+                    };
+                }
+                _ => {}
+            }
+        }
+        (title, parts.join(" · "), priority)
+    };
+    let mut raw_cols: Vec<(String, Vec<(String, String, Option<u8>)>)> = Vec::new();
+    let mut col_indent: Option<usize> = None;
+    for raw in source.lines().skip(1) {
+        let raw = strip_comment(raw);
+        let text = raw.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        let base = *col_indent.get_or_insert(indent);
+        if indent <= base {
+            col_indent = Some(indent);
+            let (col_title, _, _) = parse_item(text);
+            raw_cols.push((col_title, Vec::new()));
+        } else {
+            if raw_cols.is_empty() {
+                raw_cols.push((String::new(), Vec::new()));
+            }
+            raw_cols.last_mut().unwrap().1.push(parse_item(text));
+        }
+    }
+    let top = 12.0;
+    let header_h = 28.0;
+    let pad = 10.0;
+    let gap = 14.0;
+    let mut x = 12.0;
+    let mut columns = Vec::with_capacity(raw_cols.len());
+    let mut max_h = 80.0_f32;
+    for (ctitle, raw_cards) in raw_cols {
+        let col_w = raw_cards
+            .iter()
+            .map(|(l, m, _)| measure(l).0.max(measure(m).0))
+            .chain(std::iter::once(measure(&ctitle).0))
+            .fold(130.0_f32, f32::max)
+            + 28.0;
+        let mut cy = top + header_h + pad;
+        let mut cards = Vec::with_capacity(raw_cards.len());
+        for (clabel, meta, priority) in raw_cards {
+            let lh = measure(&clabel).1;
+            let mh = if meta.is_empty() { 0.0 } else { measure(&meta).1 + 4.0 };
+            let ch = lh + mh + 14.0;
+            cards.push(KanbanCard {
+                label: clabel,
+                meta,
+                priority,
+                rect: (x + pad, cy, x + col_w - pad, cy + ch),
+            });
+            cy += ch + 8.0;
+        }
+        let col_bottom = (cy + 4.0).max(top + header_h + 24.0);
+        max_h = max_h.max(col_bottom);
+        columns.push(KanbanColumn { title: ctitle, rect: (x, top, x + col_w, col_bottom), cards });
+        x += col_w + gap;
+    }
+    for col in &mut columns {
+        col.rect.3 = max_h;
+    }
+    Kanban { title: String::new(), size: ((x - gap + 12.0).max(120.0), max_h + 12.0), columns }
+}
+
 fn pie(lines: &[&str]) -> Pie {
     let mut title = lines[0].trim_start_matches("pie").trim().trim_start_matches("showData").trim().trim_start_matches("title").trim().to_string();
     let mut slices = Vec::new();
@@ -3677,6 +4003,46 @@ mod tests {
             Diagram::Gantt(g) => g,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn xychart_and_kanban_lay_out_series_and_columns() {
+        let Diagram::XyChart(xy) = parse(
+            "xychart-beta
+            title \"Sales Revenue\"
+            x-axis [jan, feb, mar]
+            y-axis \"USD\" 0 --> 100
+            bar [40, 60, 80]
+            line [30, 55, 90]",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(xy.title, "Sales Revenue");
+        assert_eq!(xy.x_labels.len(), 3);
+        assert_eq!(xy.bars.len(), 3);
+        assert_eq!(xy.lines.len(), 1);
+        assert_eq!(xy.lines[0].0.len(), 3);
+        // Higher value (80) has smaller y (higher on screen) than lower value (40).
+        assert!(xy.bars[2].0.1 < xy.bars[0].0.1);
+
+        let Diagram::Kanban(kb) = parse(
+            "kanban
+            Todo
+                t1[Write docs]@{ assigned: 'Alice', priority: 'High' }
+            Done
+                t2[Ship 0.1.5]@{ ticket: PR-42 }",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(kb.columns.len(), 2);
+        assert_eq!(kb.columns[0].title, "Todo");
+        assert_eq!(kb.columns[0].cards[0].label, "Write docs");
+        assert_eq!(kb.columns[0].cards[0].meta, "Alice");
+        assert_eq!(kb.columns[0].cards[0].priority, Some(2));
+        assert_eq!(kb.columns[1].cards[0].meta, "PR-42");
+        assert!(kb.columns[0].rect.2 < kb.columns[1].rect.0);
     }
 
     #[test]

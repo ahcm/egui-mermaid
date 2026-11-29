@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 pub use layout::split;
-use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Quadrant, Sequence, Shape, Step, Timeline};
+use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Kanban, Line, Pie, Quadrant, Sequence, Shape, Step, Timeline, XyChart};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2, epaint::PathShape};
 
 /// Font size of diagram labels before scaling.
@@ -68,6 +68,8 @@ fn cached(ui: &egui::Ui, source: &str) -> (Arc<Diagram>, (f32, f32)) {
         Diagram::Git(g) => g.size,
         Diagram::Timeline(t) => t.size,
         Diagram::Quadrant(q) => q.size,
+        Diagram::XyChart(xy) => xy.size,
+        Diagram::Kanban(k) => k.size,
         Diagram::Unsupported(_) => (0.0, 0.0),
     };
     if let Ok(mut map) = cache.0.lock() {
@@ -101,6 +103,8 @@ pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String
             Diagram::Git(g) => canvas.git(g),
             Diagram::Timeline(t) => canvas.timeline(t),
             Diagram::Quadrant(q) => canvas.quadrant(q),
+            Diagram::XyChart(xy) => canvas.xychart(xy),
+            Diagram::Kanban(k) => canvas.kanban(k),
             Diagram::Unsupported(_) => {}
         }
         response
@@ -689,6 +693,81 @@ impl Canvas {
                 let offset = if near_bottom { Vec2::new(0.0, -(r + 3.0)) } else { Vec2::new(0.0, r + 3.0) };
                 let align = if near_bottom { Align2::CENTER_BOTTOM } else { Align2::CENTER_TOP };
                 self.text(at + offset, align, &pt.label);
+            }
+        }
+    }
+
+    fn xychart(&self, xy: &XyChart) {
+        if !xy.title.is_empty() {
+            self.text(self.at((xy.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &xy.title);
+        }
+        let (x0, y0, x1, y1) = xy.plot;
+        if !xy.y_title.is_empty() {
+            self.text(self.at((x0, y0 - 4.0)), Align2::LEFT_BOTTOM, &xy.y_title);
+        }
+        let grid = Stroke::new(1.0_f32, self.line().gamma_multiply(0.35));
+        for (y, label) in &xy.y_ticks {
+            self.painter.line_segment([self.at((x0, *y)), self.at((x1, *y))], grid);
+            self.text(self.at((x0 - 6.0, *y)), Align2::RIGHT_CENTER, label);
+        }
+        let axis = Stroke::new(1.2_f32, self.line());
+        self.painter.line_segment([self.at((x0, y0)), self.at((x0, y1))], axis);
+        self.painter.line_segment([self.at((x0, y1)), self.at((x1, y1))], axis);
+        for (x, label) in &xy.x_labels {
+            self.text(self.at((*x, y1 + 6.0)), Align2::CENTER_TOP, label);
+        }
+        if !xy.x_title.is_empty() {
+            self.text(self.at(((x0 + x1) / 2.0, xy.size.1 - 6.0)), Align2::CENTER_BOTTOM, &xy.x_title);
+        }
+        for &(rect, si) in &xy.bars {
+            let color = PALETTE[si % PALETTE.len()];
+            self.painter.rect(self.rect(rect), 2.0, color.gamma_multiply(0.8), Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
+        }
+        for (pts, si) in &xy.lines {
+            let color = PALETTE[*si % PALETTE.len()];
+            let mapped: Vec<Pos2> = pts.iter().map(|&p| self.at(p)).collect();
+            if mapped.len() >= 2 {
+                self.painter.add(PathShape::line(mapped.clone(), Stroke::new(2.2 * self.scale.max(0.8), color)));
+            }
+            for p in mapped {
+                self.painter.circle_filled(p, 4.0 * self.scale, color);
+            }
+        }
+    }
+
+    fn kanban(&self, kb: &Kanban) {
+        if !kb.title.is_empty() {
+            self.text(self.at((kb.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &kb.title);
+        }
+        let col_fill = if self.visuals.dark_mode { Color32::from_white_alpha(8) } else { Color32::from_black_alpha(10) };
+        for (i, col) in kb.columns.iter().enumerate() {
+            let rect = self.rect(col.rect);
+            let accent = PALETTE[i % PALETTE.len()];
+            self.painter.rect(rect, 4.0, col_fill, Stroke::new(1.0_f32, self.line()), egui::StrokeKind::Inside);
+            let header = self.rect((col.rect.0, col.rect.1, col.rect.2, col.rect.1 + 28.0));
+            self.painter.rect_filled(header, 4.0, accent.gamma_multiply(0.45));
+            self.text(header.center(), Align2::CENTER_CENTER, &col.title);
+            for card in &col.cards {
+                let r = self.rect(card.rect);
+                self.painter.rect(r, 3.0, self.fill(), Stroke::new(1.0_f32, self.edge()), egui::StrokeKind::Inside);
+                if let Some(p) = card.priority {
+                    let stripe_color = match p {
+                        3 => PALETTE[3],
+                        2 => PALETTE[1],
+                        0 => PALETTE[7],
+                        _ => PALETTE[0],
+                    };
+                    let stripe = Rect::from_min_max(r.min, Pos2::new(r.min.x + 3.0 * self.scale, r.max.y));
+                    self.painter.rect_filled(stripe, 1.0, stripe_color);
+                }
+                let text_x = r.left() + 8.0 * self.scale;
+                if card.meta.is_empty() {
+                    self.text(Pos2::new(text_x, r.center().y), Align2::LEFT_CENTER, &card.label);
+                } else {
+                    self.text(Pos2::new(text_x, r.top() + 6.0 * self.scale), Align2::LEFT_TOP, &card.label);
+                    let galley = self.painter.layout(card.meta.clone(), self.font(), self.line(), f32::INFINITY);
+                    self.painter.galley(Pos2::new(text_x, r.bottom() - 5.0 * self.scale - galley.size().y), galley, self.line());
+                }
             }
         }
     }

@@ -78,3 +78,20 @@ fn diagram_caches_layout_across_frames() {
     h.run();
     h.run();
 }
+
+#[test]
+fn new_diagram_kinds_paint() {
+    let diagrams = [
+        "timeline\n  title Releases\n  2025 : Alpha\n  2026 : Beta",
+        "quadrantChart\n  title Matrix\n  x-axis Low --> High\n  y-axis Low --> High\n  A: [0.3, 0.7]",
+        "xychart-beta\n  title Revenue\n  x-axis [Q1, Q2]\n  y-axis 0 --> 100\n  bar [40, 80]\n  line [30, 90]",
+        "kanban\n  Todo\n    t1[Docs]@{ assigned: 'Ada', priority: 'High' }",
+    ];
+    let mut h = egui_kittest::Harness::builder().with_size(egui::Vec2::new(800.0, 1200.0)).build_ui(move |ui| {
+        for src in diagrams {
+            let r = egui_mermaid::diagram(ui, src).unwrap();
+            assert!(r.rect.width() > 0.0 && r.rect.height() > 0.0);
+        }
+    });
+    h.run();
+}
