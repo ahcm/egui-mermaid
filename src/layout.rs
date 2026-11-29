@@ -1912,24 +1912,54 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             _ => 0.0,
         }
     };
+    // Spread multiple edges leaving or entering the same face evenly in neighbour order.
+    let mut out_slots: Vec<Vec<(usize, f32, f32)>> = vec![Vec::new(); n];
+    let mut in_slots: Vec<Vec<(usize, f32, f32)>> = vec![Vec::new(); n];
+    for (ci, path) in chains.iter().enumerate() {
+        let (first, second, last, before) = (path[0], path[1], path[path.len() - 1], path[path.len() - 2]);
+        out_slots[first].push((ci, cross[second], cross[last]));
+        in_slots[last].push((ci, cross[before], cross[first]));
+    }
+    let mut out_offset = vec![None; chains.len()];
+    let mut in_offset = vec![None; chains.len()];
+    for v in 0..n {
+        let r = reach(v);
+        if r > 0.0 && out_slots[v].len() >= 2 {
+            out_slots[v].sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.0.cmp(&b.0)));
+            let m = out_slots[v].len() as f32;
+            for (j, &(ci, _, _)) in out_slots[v].iter().enumerate() {
+                out_offset[ci] = Some(r * (2.0 * (j as f32 + 0.5) / m - 1.0));
+            }
+        }
+        if r > 0.0 && in_slots[v].len() >= 2 {
+            in_slots[v].sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)).then(a.0.cmp(&b.0)));
+            let m = in_slots[v].len() as f32;
+            for (j, &(ci, _, _)) in in_slots[v].iter().enumerate() {
+                in_offset[ci] = Some(r * (2.0 * (j as f32 + 0.5) / m - 1.0));
+            }
+        }
+    }
     // Edge points: straight through every rank, diagonal only in the gaps
     // between ranks, where there are no nodes. `gaps` are the indices of
     // points that start a gap's segment.
     let mut edges = Vec::new();
-    let mut chain = chains.into_iter();
+    let mut chain = chains.into_iter().enumerate();
     for (k, e) in graph.edges.iter().enumerate() {
         let (mut points, gaps) = if e.0 == e.1 {
             let node = &nodes[e.0];
             let (x, y, w, h) = (node.x, node.y, node.w / 2.0, node.h / 2.0);
             (vec![(x + w, y - h / 2.0), (x + w + 22.0, y - h / 2.0), (x + w + 22.0, y + h / 2.0), (x + w, y + h / 2.0)], vec![1])
         } else {
-            let path = chain.next().unwrap_or_default();
+            let (ci, path) = chain.next().unwrap_or((0, Vec::new()));
             let (first, second, last, before) = (path[0], path[1], path[path.len() - 1], path[path.len() - 2]);
             let mut points: Vec<(f32, f32)> = Vec::new();
             let mut gaps = Vec::new();
             let half = all_size[first].1 / 2.0;
-            let slope = (cross[second] - cross[first]) * half / (along[second] - along[first]).max(1.0);
-            let c = cross[first] + slope.clamp(-reach(first), reach(first));
+            let c = cross[first]
+                + out_offset[ci].unwrap_or_else(|| {
+                    let slope = (cross[second] - cross[first]) * half / (along[second] - along[first]).max(1.0);
+                    slope.clamp(-reach(first), reach(first))
+                });
             points.push(place(along[first] + half, c));
             let hi = bands[all_rank[first]].1;
             if hi - (along[first] + half) > 0.5 {
@@ -1943,8 +1973,11 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             }
             gaps.push(points.len() - 1);
             let half = all_size[last].1 / 2.0;
-            let slope = (cross[before] - cross[last]) * half / (along[last] - along[before]).max(1.0);
-            let c = cross[last] + slope.clamp(-reach(last), reach(last));
+            let c = cross[last]
+                + in_offset[ci].unwrap_or_else(|| {
+                    let slope = (cross[before] - cross[last]) * half / (along[last] - along[before]).max(1.0);
+                    slope.clamp(-reach(last), reach(last))
+                });
             let lo = bands[all_rank[last]].0;
             if along[last] - half - lo > 0.5 {
                 points.push(place(lo, c));
@@ -4570,6 +4603,15 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn multiple_edges_on_one_face_spread_their_ports_in_order() {
+        let flow = flow_of("flowchart LR\nS[Source] --> A\nS --> B\nS --> C\nA --> T[Target]\nB --> T\nC --> T");
+        let start_ys: Vec<f32> = flow.edges[0..3].iter().map(|e| e.points[0].1).collect();
+        let end_ys: Vec<f32> = flow.edges[3..6].iter().map(|e| e.points.last().unwrap().1).collect();
+        assert!(start_ys.windows(2).all(|w| w[0] + 2.0 < w[1]), "outgoing ports bunched: {start_ys:?}");
+        assert!(end_ys.windows(2).all(|w| w[0] + 2.0 < w[1]), "incoming ports bunched: {end_ys:?}");
     }
 
     #[test]

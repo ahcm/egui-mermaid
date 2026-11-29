@@ -250,6 +250,40 @@ impl Canvas {
         }
     }
 
+    /// Round interior polyline bends with quadratic Bézier arcs inside each corner's convex hull.
+    fn smooth_polyline(&self, points: &[Pos2]) -> Vec<Pos2> {
+        if points.len() < 3 {
+            return points.to_vec();
+        }
+        let max_r = 14.0 * self.scale;
+        let mut out = Vec::with_capacity(points.len() * 4);
+        out.push(points[0]);
+        for i in 1..points.len() - 1 {
+            let (prev, curr, next) = (points[i - 1], points[i], points[i + 1]);
+            let v1 = prev - curr;
+            let v2 = next - curr;
+            let (l1, l2) = (v1.length(), v2.length());
+            let r = max_r.min(l1 * 0.45).min(l2 * 0.45);
+            if r < 1.0 {
+                out.push(curr);
+                continue;
+            }
+            let a = curr + v1 * (r / l1);
+            let b = curr + v2 * (r / l2);
+            for step in 0..=4 {
+                let t = step as f32 / 4.0;
+                let u = 1.0 - t;
+                let p = Pos2::new(
+                    u * u * a.x + 2.0 * u * t * curr.x + t * t * b.x,
+                    u * u * a.y + 2.0 * u * t * curr.y + t * t * b.y,
+                );
+                out.push(p);
+            }
+        }
+        out.push(*points.last().unwrap());
+        out
+    }
+
     fn flow(&self, flow: &Flow) {
         if !flow.title.is_empty() {
             self.text(self.at((flow.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &flow.title);
@@ -291,7 +325,8 @@ impl Canvas {
                 let d = (drawn[0] - drawn[1]).normalized() * 6.0 * self.scale;
                 drawn[0] -= d;
             }
-            self.path(&drawn, edge.line, self.edge());
+            let curved = self.smooth_polyline(&drawn);
+            self.path(&curved, edge.line, self.edge());
             let n = points.len();
             self.head(points[n - 2], points[n - 1], edge.head, self.edge());
             if edge.both {
