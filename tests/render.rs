@@ -21,7 +21,7 @@ fn demo_paints() {
 #[test]
 fn unsupported_kind_is_reported() {
     let mut h = egui_kittest::Harness::builder().build_ui(|ui| {
-        assert_eq!(egui_mermaid::diagram(ui, "quadrantChart\n  title x").unwrap_err(), "quadrantChart");
+        assert_eq!(egui_mermaid::diagram(ui, "sankey-beta\nA,B,1").unwrap_err(), "sankey-beta");
     });
     h.run();
 }

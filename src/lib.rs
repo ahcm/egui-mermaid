@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 pub use layout::split;
-use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Sequence, Shape, Step, Timeline};
+use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Quadrant, Sequence, Shape, Step, Timeline};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2, epaint::PathShape};
 
 /// Font size of diagram labels before scaling.
@@ -67,6 +67,7 @@ fn cached(ui: &egui::Ui, source: &str) -> (Arc<Diagram>, (f32, f32)) {
         Diagram::Journey(j) => j.size,
         Diagram::Git(g) => g.size,
         Diagram::Timeline(t) => t.size,
+        Diagram::Quadrant(q) => q.size,
         Diagram::Unsupported(_) => (0.0, 0.0),
     };
     if let Ok(mut map) = cache.0.lock() {
@@ -99,6 +100,7 @@ pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String
             Diagram::Journey(j) => canvas.journey(j),
             Diagram::Git(g) => canvas.git(g),
             Diagram::Timeline(t) => canvas.timeline(t),
+            Diagram::Quadrant(q) => canvas.quadrant(q),
             Diagram::Unsupported(_) => {}
         }
         response
@@ -641,6 +643,52 @@ impl Canvas {
                 let r = self.rect(*erect);
                 self.painter.rect(r, 3.0, self.fill(), Stroke::new(1.2_f32, color), egui::StrokeKind::Inside);
                 self.text(r.center(), Align2::CENTER_CENTER, ev);
+            }
+        }
+    }
+
+    fn quadrant(&self, q: &Quadrant) {
+        if !q.title.is_empty() {
+            self.text(self.at((q.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &q.title);
+        }
+        let (x0, y0, x1, y1) = q.plot;
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let alpha = if self.visuals.dark_mode { 28 } else { 32 };
+        let cells = [(mx, y0, x1, my), (x0, y0, mx, my), (x0, my, mx, y1), (mx, my, x1, y1)];
+        for (i, cell) in cells.iter().enumerate() {
+            let [r, g, b, _] = PALETTE[i % PALETTE.len()].to_array();
+            let rect = self.rect(*cell);
+            self.painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(r, g, b, alpha));
+            if !q.quadrants[i].is_empty() {
+                self.text(Pos2::new(rect.center().x, rect.top() + 6.0 * self.scale), Align2::CENTER_TOP, &q.quadrants[i]);
+            }
+        }
+        let border = Stroke::new(1.2_f32, self.line());
+        self.painter.rect_stroke(self.rect(q.plot), 2.0, border, egui::StrokeKind::Inside);
+        self.painter.line_segment([self.at((mx, y0)), self.at((mx, y1))], Stroke::new(1.0_f32, self.line().gamma_multiply(0.6)));
+        self.painter.line_segment([self.at((x0, my)), self.at((x1, my))], Stroke::new(1.0_f32, self.line().gamma_multiply(0.6)));
+        if !q.x_axis.0.is_empty() {
+            self.text(self.at(((x0 + mx) / 2.0, y1 + 8.0)), Align2::CENTER_TOP, &q.x_axis.0);
+        }
+        if !q.x_axis.1.is_empty() {
+            self.text(self.at(((mx + x1) / 2.0, y1 + 8.0)), Align2::CENTER_TOP, &q.x_axis.1);
+        }
+        if !q.y_axis.0.is_empty() {
+            self.text(self.at((x0 - 8.0, (my + y1) / 2.0)), Align2::RIGHT_CENTER, &q.y_axis.0);
+        }
+        if !q.y_axis.1.is_empty() {
+            self.text(self.at((x0 - 8.0, (y0 + my) / 2.0)), Align2::RIGHT_CENTER, &q.y_axis.1);
+        }
+        for (i, pt) in q.points.iter().enumerate() {
+            let color = pt.color.map(|[r, g, b]| Color32::from_rgb(r, g, b)).unwrap_or(PALETTE[i % PALETTE.len()]);
+            let at = self.at(pt.at);
+            let r = pt.radius * self.scale;
+            self.painter.circle(at, r, color, Stroke::new(1.2_f32, self.ink()));
+            if !pt.label.is_empty() {
+                let near_bottom = pt.at.1 > y1 - 24.0;
+                let offset = if near_bottom { Vec2::new(0.0, -(r + 3.0)) } else { Vec2::new(0.0, r + 3.0) };
+                let align = if near_bottom { Align2::CENTER_BOTTOM } else { Align2::CENTER_TOP };
+                self.text(at + offset, align, &pt.label);
             }
         }
     }

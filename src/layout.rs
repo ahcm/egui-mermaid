@@ -22,6 +22,7 @@ pub enum Diagram {
     Journey(Journey),
     Git(Git),
     Timeline(Timeline),
+    Quadrant(Quadrant),
     Unsupported(String),
 }
 
@@ -257,6 +258,7 @@ pub fn parse(source: &str, measure: Measure) -> Diagram {
         "journey" => Diagram::Journey(journey(&lines[1..], measure)),
         "gitGraph" => Diagram::Git(git(&lines[1..], measure)),
         "timeline" => Diagram::Timeline(timeline(&lines[1..], measure)),
+        "quadrantChart" => Diagram::Quadrant(quadrant(&lines[1..], measure)),
         "classDiagram" | "classDiagram-v2" => Diagram::Flow(classes(&lines[1..], measure)),
         "erDiagram" => Diagram::Flow(entities(&lines[1..], measure)),
         "mindmap" => Diagram::Flow(mindmap(source, measure)),
@@ -370,6 +372,15 @@ fn apply_title(diagram: &mut Diagram, title: String, measure: Measure) {
                 }
             }
             t.size = (t.size.0.max(tw + 24.0), t.size.1 + dy);
+        }
+        Diagram::Quadrant(q) if q.title.is_empty() => {
+            q.title = title;
+            q.plot.1 += dy;
+            q.plot.3 += dy;
+            for p in &mut q.points {
+                p.at.1 += dy;
+            }
+            q.size = (q.size.0.max(tw + 24.0), q.size.1 + dy);
         }
         _ => {}
     }
@@ -3496,6 +3507,101 @@ fn timeline(lines: &[&str], measure: Measure) -> Timeline {
     Timeline { title, size: (width, max_y + 8.0), sections: section_bands, periods, axis_y }
 }
 
+#[derive(Debug)]
+pub struct Quadrant {
+    pub title: String,
+    pub size: (f32, f32),
+    /// Plot rectangle `(x0, y0, x1, y1)`.
+    pub plot: (f32, f32, f32, f32),
+    pub x_axis: (String, String),
+    pub y_axis: (String, String),
+    /// Labels for `[quadrant-1 (TR), quadrant-2 (TL), quadrant-3 (BL), quadrant-4 (BR)]`.
+    pub quadrants: [String; 4],
+    pub points: Vec<QuadrantPoint>,
+}
+
+#[derive(Debug)]
+pub struct QuadrantPoint {
+    pub label: String,
+    pub at: (f32, f32),
+    pub radius: f32,
+    pub color: Option<[u8; 3]>,
+}
+
+/// `quadrantChart`: 2×2 plot of `[x, y]` points in `0..=1`, with axis and
+/// quadrant labels.
+fn quadrant(lines: &[&str], measure: Measure) -> Quadrant {
+    let mut title = String::new();
+    let mut x_axis = (String::new(), String::new());
+    let mut y_axis = (String::new(), String::new());
+    let mut quadrants: [String; 4] = Default::default();
+    let mut raw_points: Vec<(String, f32, f32, f32, Option<[u8; 3]>)> = Vec::new();
+    let split_axis = |rest: &str| -> (String, String) {
+        match rest.split_once("-->") {
+            Some((a, b)) => (label(a), label(b)),
+            None => (label(rest), String::new()),
+        }
+    };
+    for &line in lines {
+        let word = line.split_whitespace().next().unwrap_or("");
+        match word {
+            "title" => title = label(line[word.len()..].trim()),
+            "x-axis" => x_axis = split_axis(line[word.len()..].trim()),
+            "y-axis" => y_axis = split_axis(line[word.len()..].trim()),
+            "quadrant-1" => quadrants[0] = label(line[word.len()..].trim()),
+            "quadrant-2" => quadrants[1] = label(line[word.len()..].trim()),
+            "quadrant-3" => quadrants[2] = label(line[word.len()..].trim()),
+            "quadrant-4" => quadrants[3] = label(line[word.len()..].trim()),
+            "classDef" => {}
+            _ => {
+                if let Some((name, rest)) = line.split_once(':')
+                    && let Some(open) = rest.find('[')
+                    && let Some(close_rel) = rest[open + 1..].find(']')
+                {
+                    let coords = &rest[open + 1..open + 1 + close_rel];
+                    let mut nums = coords.split(',').filter_map(|s| s.trim().parse::<f32>().ok());
+                    if let (Some(x), Some(y)) = (nums.next(), nums.next()) {
+                        let mut radius = 6.0_f32;
+                        let mut color = None;
+                        let after = &rest[open + 1 + close_rel + 1..];
+                        for decl in after.split([',', ';']) {
+                            if let Some((k, v)) = decl.split_once(':') {
+                                match k.trim() {
+                                    "radius" => radius = v.trim().parse::<f32>().unwrap_or(radius).clamp(2.0, 20.0),
+                                    "color" => color = css_color(v.trim()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let name = name.split(":::").next().unwrap_or(name);
+                        raw_points.push((label(name), x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), radius, color));
+                    }
+                }
+            }
+        }
+    }
+    let y_label_w = measure(&y_axis.0).0.max(measure(&y_axis.1).0);
+    let left = if y_label_w > 0.0 { y_label_w + 22.0 } else { 20.0 };
+    let top = if title.is_empty() { 16.0 } else { measure(&title).1 + 22.0 };
+    let plot_w = 420.0_f32;
+    let plot_h = 320.0_f32;
+    let plot = (left, top, left + plot_w, top + plot_h);
+    let points: Vec<QuadrantPoint> = raw_points
+        .into_iter()
+        .map(|(name, x, y, radius, color)| QuadrantPoint {
+            label: name,
+            at: (plot.0 + x * plot_w, plot.3 - y * plot_h),
+            radius,
+            color,
+        })
+        .collect();
+    let bottom = plot.3 + if x_axis.0.is_empty() && x_axis.1.is_empty() { 16.0 } else { 32.0 };
+    let right = (plot.2 + 20.0)
+        .max(if title.is_empty() { 0.0 } else { measure(&title).0 + 32.0 })
+        .max(points.iter().map(|p| p.at.0 + measure(&p.label).0 / 2.0 + 12.0).fold(0.0_f32, f32::max));
+    Quadrant { title, size: (right, bottom), plot, x_axis, y_axis, quadrants, points }
+}
+
 fn pie(lines: &[&str]) -> Pie {
     let mut title = lines[0].trim_start_matches("pie").trim().trim_start_matches("showData").trim().trim_start_matches("title").trim().to_string();
     let mut slices = Vec::new();
@@ -3571,6 +3677,33 @@ mod tests {
             Diagram::Gantt(g) => g,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_quadrant_chart_maps_points_and_labels() {
+        let Diagram::Quadrant(q) = parse(
+            "quadrantChart
+            title Reach vs Engagement
+            x-axis Low Reach --> High Reach
+            y-axis Low Engagement --> High Engagement
+            quadrant-1 Expand
+            quadrant-2 Promote
+            quadrant-3 Re-evaluate
+            quadrant-4 Improve
+            Campaign A: [0.2, 0.8]
+            Campaign B: [0.8, 0.2] radius: 9, color: #ff0000",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(q.title, "Reach vs Engagement");
+        assert_eq!(q.x_axis, ("Low Reach".to_string(), "High Reach".to_string()));
+        assert_eq!(q.y_axis, ("Low Engagement".to_string(), "High Engagement".to_string()));
+        assert_eq!(q.quadrants[0], "Expand");
+        assert_eq!(q.points.len(), 2);
+        // A (0.2, 0.8) is top-left of B (0.8, 0.2).
+        assert!(q.points[0].at.0 < q.points[1].at.0 && q.points[0].at.1 < q.points[1].at.1);
+        assert_eq!((q.points[1].radius, q.points[1].color), (9.0, Some([255, 0, 0])));
     }
 
     #[test]
@@ -4351,7 +4484,7 @@ mod tests {
         let Diagram::Pie(pie) = parse("pie title Pets\n\"Dogs\" : 386\n\"Cats\" : 85.5\n\"None\" : 0", &measure) else { panic!() };
         assert_eq!(pie.title, "Pets");
         assert_eq!(pie.slices, [("Dogs".to_string(), 386.0), ("Cats".to_string(), 85.5)]);
-        assert!(matches!(parse("quadrantChart\ntitle x", &measure), Diagram::Unsupported(kind) if kind == "quadrantChart"));
+        assert!(matches!(parse("sankey-beta\nA,B,1", &measure), Diagram::Unsupported(kind) if kind == "sankey-beta"));
     }
 
     #[test]
