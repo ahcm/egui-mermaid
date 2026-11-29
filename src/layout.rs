@@ -1217,7 +1217,7 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
         group_links.push((ms_from[0], ms_to[0]));
     }
-    // Longest-path ranks.
+    // Longest-path ranks, then tighten tight blocks to minimize total edge span.
     let mut rank = vec![0usize; n];
     for _ in 0..n {
         let mut changed = false;
@@ -1229,6 +1229,103 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         }
         if !changed {
             break;
+        }
+    }
+    if n > 1 && !directed.is_empty() {
+        let mut bal = vec![0isize; n];
+        for &(a, b) in &directed {
+            bal[a] += 1;
+            bal[b] -= 1;
+        }
+        let mut fwd: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut bwd: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for &(a, b) in directed.iter().chain(&group_rank_edges) {
+            fwd[a].push(b);
+            bwd[b].push(a);
+        }
+        for _ in 0..n {
+            let mut moved = false;
+            // Push tight blocks forward when their net pull reduces edge span.
+            for start in 0..n {
+                if bal[start] <= 0 {
+                    continue;
+                }
+                let mut in_block = vec![false; n];
+                let mut stack = vec![start];
+                let mut block = Vec::new();
+                while let Some(u) = stack.pop() {
+                    if in_block[u] {
+                        continue;
+                    }
+                    in_block[u] = true;
+                    block.push(u);
+                    for &w in &fwd[u] {
+                        if rank[w] == rank[u] + 1 && !in_block[w] {
+                            stack.push(w);
+                        }
+                    }
+                }
+                let net: isize = block.iter().map(|&u| bal[u]).sum();
+                if net <= 0 {
+                    continue;
+                }
+                let mut slack = usize::MAX;
+                for &u in &block {
+                    for &w in &fwd[u] {
+                        if !in_block[w] {
+                            slack = slack.min(rank[w] - rank[u] - 1);
+                        }
+                    }
+                }
+                if slack > 0 && slack < usize::MAX {
+                    for u in block {
+                        rank[u] += slack;
+                    }
+                    moved = true;
+                }
+            }
+            // Pull tight blocks backward when their net pull reduces edge span.
+            for start in 0..n {
+                if bal[start] >= 0 {
+                    continue;
+                }
+                let mut in_block = vec![false; n];
+                let mut stack = vec![start];
+                let mut block = Vec::new();
+                while let Some(u) = stack.pop() {
+                    if in_block[u] {
+                        continue;
+                    }
+                    in_block[u] = true;
+                    block.push(u);
+                    for &p in &bwd[u] {
+                        if rank[u] == rank[p] + 1 && !in_block[p] {
+                            stack.push(p);
+                        }
+                    }
+                }
+                let net: isize = block.iter().map(|&u| bal[u]).sum();
+                if net >= 0 {
+                    continue;
+                }
+                let mut slack = block.iter().map(|&u| rank[u]).min().unwrap_or(0);
+                for &u in &block {
+                    for &p in &bwd[u] {
+                        if !in_block[p] {
+                            slack = slack.min(rank[u] - rank[p] - 1);
+                        }
+                    }
+                }
+                if slack > 0 {
+                    for u in block {
+                        rank[u] -= slack;
+                    }
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
         }
     }
     // Chains through dummy nodes for edges longer than one rank.
@@ -4292,6 +4389,19 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn rank_tightening_places_late_sources_near_their_targets() {
+        // X feeds directly into D (rank 3) and X1 -> X2 feeds D: tightening pulls
+        // X to rank 2 and X1/X2 to ranks 1/2 instead of pinning them at rank 0.
+        let flow = flow_of("flowchart LR\nA --> B --> C --> D\nX --> D\nX1 --> X2 --> D");
+        assert!((node(&flow, "X").x - node(&flow, "C").x).abs() < 1.0, "X should share rank with C");
+        assert!((node(&flow, "X2").x - node(&flow, "C").x).abs() < 1.0, "X2 should share rank with C");
+        assert!((node(&flow, "X1").x - node(&flow, "B").x).abs() < 1.0, "X1 should share rank with B");
+        // No dummy nodes needed on X --> D or X2 --> D (at most 1 rank-band stub).
+        assert!(flow.edges[3].points.len() <= 3);
+        assert!(flow.edges[5].points.len() <= 3);
     }
 
     #[test]
