@@ -373,6 +373,18 @@ impl Canvas {
         if !seq.title.is_empty() {
             self.text(self.at((seq.size.0 / 2.0, 6.0)), Align2::CENTER_TOP, &seq.title);
         }
+        for group in &seq.boxes {
+            let rect = self.rect(group.rect);
+            let fill = match group.style.fill {
+                Some([r, g, b]) => Color32::from_rgba_unmultiplied(r, g, b, if self.visuals.dark_mode { 45 } else { 70 }),
+                None if self.visuals.dark_mode => Color32::from_white_alpha(8),
+                None => Color32::from_black_alpha(10),
+            };
+            self.painter.rect(rect, 4.0, fill, Stroke::new(1.0_f32, self.line()), egui::StrokeKind::Inside);
+            if !group.title.is_empty() {
+                self.text(Pos2::new(rect.center().x, rect.top() + 3.0), Align2::CENTER_TOP, &group.title);
+            }
+        }
         let bottom = seq.size.1 - seq.head - 6.0;
         let stroke = Stroke::new(1.4_f32, self.edge());
         for lane in &seq.lanes {
@@ -388,6 +400,10 @@ impl Canvas {
                 self.painter.rect(rect, radius, self.fill(), stroke, egui::StrokeKind::Inside);
                 self.text(rect.center(), Align2::CENTER_CENTER, &lane.label);
             }
+        }
+        for &(x, y0, y1) in &seq.activations {
+            let rect = self.rect((x - 5.0, y0, x + 5.0, y1));
+            self.painter.rect(rect, 1.0, self.fill(), stroke, egui::StrokeKind::Inside);
         }
         for step in &seq.steps {
             match step {

@@ -155,9 +155,13 @@ pub enum Step {
 #[derive(Debug)]
 pub struct Sequence {
     pub title: String,
-    /// Top y of the top participant boxes (0 without a title).
+    /// Top y of the top participant boxes (0 without a title or box headers).
     pub top: f32,
     pub lanes: Vec<Lane>,
+    /// Participant `box ... end` groups behind the lifelines.
+    pub boxes: Vec<Group>,
+    /// Activation bars `(centre_x, y0, y1)` along lifelines.
+    pub activations: Vec<(f32, f32, f32)>,
     pub steps: Vec<Step>,
     /// Height of the participant boxes, drawn at the top and at the bottom.
     pub head: f32,
@@ -286,6 +290,14 @@ fn apply_title(diagram: &mut Diagram, title: String, measure: Measure) {
         Diagram::Sequence(s) if s.title.is_empty() => {
             s.title = title;
             s.top += dy;
+            for b in &mut s.boxes {
+                b.rect.1 += dy;
+                b.rect.3 += dy;
+            }
+            for (_, y0, y1) in &mut s.activations {
+                *y0 += dy;
+                *y1 += dy;
+            }
             for step in &mut s.steps {
                 match step {
                     Step::Message { y, .. } | Step::Loop { y, .. } => *y += dy,
@@ -2161,7 +2173,9 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     }
     #[derive(Debug)]
     enum Raw {
-        Message(usize, usize, String, bool, Head),
+        Message(usize, usize, String, bool, Head, bool, bool),
+        Activate(usize),
+        Deactivate(usize),
         Note(NoteSide, usize, usize, String),
         Open(String, String),
         Section(String),
@@ -2179,6 +2193,8 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     let mut title = String::new();
     let mut numbered = false;
     let mut number = 0;
+    let mut raw_boxes: Vec<(String, Style, Vec<usize>)> = Vec::new();
+    let mut open_box: Option<usize> = None;
     for line in lines {
         let word = line.split_whitespace().next().unwrap_or("");
         match word {
@@ -2188,6 +2204,11 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                 let at = lane(id, &mut lanes);
                 lanes[at].1 = label(shown);
                 lanes[at].2 = word == "actor";
+                if let Some(b) = open_box
+                    && !raw_boxes[b].2.contains(&at)
+                {
+                    raw_boxes[b].2.push(at);
+                }
                 continue;
             }
             "autonumber" => {
@@ -2198,7 +2219,38 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                 title = line[word.len()..].trim().trim_start_matches(':').trim().to_string();
                 continue;
             }
-            "activate" | "deactivate" | "box" => continue,
+            "box" => {
+                let rest = line[word.len()..].trim();
+                let (mut style, mut btitle) = (Style::default(), rest);
+                if let Some((first, after)) = rest.split_once(char::is_whitespace) {
+                    if let Some(rgb) = css_color(first) {
+                        style.fill = Some(rgb);
+                        btitle = after.trim();
+                    } else if first.eq_ignore_ascii_case("transparent") {
+                        btitle = after.trim();
+                    }
+                } else if let Some(rgb) = css_color(rest) {
+                    style.fill = Some(rgb);
+                    btitle = "";
+                }
+                raw_boxes.push((label(btitle), style, Vec::new()));
+                open_box = Some(raw_boxes.len() - 1);
+                continue;
+            }
+            "activate" => {
+                let id = line[word.len()..].trim();
+                if !id.is_empty() {
+                    raw.push(Raw::Activate(lane(id, &mut lanes)));
+                }
+                continue;
+            }
+            "deactivate" => {
+                let id = line[word.len()..].trim();
+                if !id.is_empty() {
+                    raw.push(Raw::Deactivate(lane(id, &mut lanes)));
+                }
+                continue;
+            }
             "loop" | "alt" | "opt" | "par" | "critical" | "break" | "rect" => {
                 raw.push(Raw::Open(word.to_string(), line[word.len()..].trim().to_string()));
                 continue;
@@ -2208,7 +2260,11 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                 continue;
             }
             "end" => {
-                raw.push(Raw::Close);
+                if open_box.is_some() {
+                    open_box = None;
+                } else {
+                    raw.push(Raw::Close);
+                }
                 continue;
             }
             _ => {}
@@ -2235,7 +2291,10 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
         let found = ARROWS.iter().filter_map(|(arrow, dashed, head)| line.find(arrow).map(|i| (i, *arrow, *dashed, *head))).min_by_key(|(i, a, _, _)| (*i, usize::MAX - a.len()));
         if let Some((at, arrow, dashed, head)) = found {
             let from = &line[..at];
-            let rest = line[at + arrow.len()..].trim_start_matches(['+', '-']);
+            let after_arrow = &line[at + arrow.len()..];
+            let act_to = after_arrow.starts_with('+');
+            let deact_from = after_arrow.starts_with('-');
+            let rest = after_arrow.trim_start_matches(['+', '-']);
             let (to, text) = rest.split_once(':').unwrap_or((rest, ""));
             let (from, to) = (lane(from, &mut lanes), lane(to, &mut lanes));
             let mut text = label(text);
@@ -2243,13 +2302,13 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
                 number += 1;
                 text = format!("{number}. {text}");
             }
-            raw.push(Raw::Message(from, to, text, dashed, head));
+            raw.push(Raw::Message(from, to, text, dashed, head, act_to, deact_from));
         }
     }
     let widest = raw
         .iter()
         .filter_map(|r| match r {
-            Raw::Message(a, b, t, _, _) if a != b => Some(measure(t).0 / (a.abs_diff(*b)) as f32),
+            Raw::Message(a, b, t, ..) if a != b => Some(measure(t).0 / (a.abs_diff(*b)) as f32),
             _ => None,
         })
         .fold(0.0, f32::max);
@@ -2258,10 +2317,19 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     let spacing = (widest + 40.0).clamp(boxes.iter().map(|b| b.0).fold(0.0, f32::max) + 30.0, 420.0).max(120.0);
     let margin = 16.0 + boxes.first().map_or(0.0, |b| b.0 / 2.0);
     let xs: Vec<f32> = (0..lanes.len()).map(|i| margin + i as f32 * spacing).collect();
-    let top = if title.is_empty() { 0.0 } else { measure(&title).1 + 12.0 };
+    let box_pad = raw_boxes
+        .iter()
+        .filter(|(_, _, m)| !m.is_empty())
+        .map(|(t, _, _)| if t.is_empty() { 10.0 } else { measure(t).1 + 14.0 })
+        .fold(0.0_f32, f32::max);
+    let title_h = if title.is_empty() { 0.0 } else { measure(&title).1 + 12.0 };
+    let top = title_h + box_pad;
     let mut y = top + head + 24.0;
     let mut steps = Vec::new();
     let mut frames: Vec<Open> = Vec::new();
+    let mut active_stacks: Vec<Vec<f32>> = vec![Vec::new(); lanes.len()];
+    let mut activations: Vec<(f32, f32, f32)> = Vec::new();
+    let mut last_y = y;
     let touch = |frames: &mut Vec<Open>, x0: f32, x1: f32| {
         for f in frames.iter_mut() {
             f.5 = f.5.min(x0);
@@ -2270,18 +2338,36 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
     };
     for r in raw {
         match r {
-            Raw::Message(a, b, text, dashed, head) => {
+            Raw::Message(a, b, text, dashed, head, act_to, deact_from) => {
                 let (tw, th) = measure(&text);
                 if a == b {
                     y += th + 8.0;
+                    last_y = y;
                     steps.push(Step::Loop { x: xs[a], y, text, dashed });
                     touch(&mut frames, xs[a] - 20.0, xs[a] + (44.0 + tw + 8.0).max(60.0));
                     y += 34.0;
                 } else {
                     y += th + 6.0;
+                    last_y = y;
                     steps.push(Step::Message { from: xs[a], to: xs[b], y, text, dashed, head });
                     touch(&mut frames, xs[a.min(b)] - 20.0, xs[a.max(b)] + 20.0);
                     y += 16.0;
+                }
+                if act_to {
+                    active_stacks[b].push(last_y);
+                }
+                if deact_from && let Some(y0) = active_stacks[a].pop() {
+                    let depth = active_stacks[a].len() as f32;
+                    activations.push((xs[a] + depth * 4.0, y0, last_y.max(y0 + 14.0)));
+                }
+            }
+            Raw::Activate(l) => {
+                active_stacks[l].push(last_y);
+            }
+            Raw::Deactivate(l) => {
+                if let Some(y0) = active_stacks[l].pop() {
+                    let depth = active_stacks[l].len() as f32;
+                    activations.push((xs[l] + depth * 4.0, y0, last_y.max(y0 + 14.0)));
                 }
             }
             Raw::Note(side, a, b, text) => {
@@ -2330,6 +2416,12 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
             }
         }
     }
+    // Close any activations left open at the end of the diagram.
+    for (l, stack) in active_stacks.into_iter().enumerate() {
+        for (depth, y0) in stack.into_iter().enumerate() {
+            activations.push((xs[l] + depth as f32 * 4.0, y0, y.max(y0 + 14.0)));
+        }
+    }
     // Frames never closed are dropped.
     steps.retain(|s| !matches!(s, Step::Note { rect, .. } if rect.2 == 0.0 && rect.3 == 0.0));
     let mut lanes: Vec<Lane> = lanes
@@ -2338,9 +2430,22 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
         .zip(&boxes)
         .map(|(((_, shown, actor), &x), &(w, _))| Lane { label: shown, x, w, actor })
         .collect();
+    let total_h = y + 16.0 + head + 12.0;
+    let mut seq_boxes: Vec<Group> = raw_boxes
+        .into_iter()
+        .filter(|(_, _, m)| !m.is_empty())
+        .map(|(btitle, style, members)| {
+            let x0 = members.iter().map(|&l| lanes[l].x - lanes[l].w / 2.0).fold(f32::INFINITY, f32::min) - 10.0;
+            let x1 = members.iter().map(|&l| lanes[l].x + lanes[l].w / 2.0).fold(f32::NEG_INFINITY, f32::max) + 10.0;
+            let x1 = x1.max(x0 + measure(&btitle).0 + 16.0);
+            let y0 = title_h + 2.0;
+            Group { title: btitle, rect: (x0, y0, x1, total_h - 4.0), style }
+        })
+        .collect();
     let min_x = lanes
         .iter()
         .map(|l| l.x - l.w / 2.0)
+        .chain(seq_boxes.iter().map(|b| b.rect.0))
         .chain(steps.iter().filter_map(|s| match s {
             Step::Note { rect, .. } | Step::Frame { rect, .. } => Some(rect.0),
             _ => None,
@@ -2350,6 +2455,13 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
         let dx = 12.0 - min_x;
         for l in &mut lanes {
             l.x += dx;
+        }
+        for b in &mut seq_boxes {
+            b.rect.0 += dx;
+            b.rect.2 += dx;
+        }
+        for (x, _, _) in &mut activations {
+            *x += dx;
         }
         for s in &mut steps {
             match s {
@@ -2373,9 +2485,10 @@ fn sequence(lines: &[&str], measure: Measure) -> Sequence {
             Step::Note { rect, .. } | Step::Frame { rect, .. } => rect.2 + 12.0,
             Step::Message { .. } => 0.0,
         })
+        .chain(seq_boxes.iter().map(|b| b.rect.2 + 12.0))
         .fold(width, f32::max)
         .max(if title.is_empty() { 0.0 } else { measure(&title).0 + 24.0 });
-    Sequence { title, top, lanes, steps, head, size: (right, y + 16.0 + head + 12.0) }
+    Sequence { title, top, lanes, boxes: seq_boxes, activations, steps, head, size: (right, total_h) }
 }
 
 /// Width of a Gantt chart's time axis.
@@ -4008,6 +4121,34 @@ mod tests {
         assert_eq!(node(&flow, "Moving").label, "Moving fast");
         assert_eq!(flow.nodes[0].shape, Shape::Dot);
         assert_eq!(flow.edges[1].label, "push");
+    }
+
+    #[test]
+    fn sequence_activations_and_participant_boxes_layout() {
+        let Diagram::Sequence(seq) = parse(
+            "sequenceDiagram
+            box lightblue Backend
+                participant API
+                participant DB
+            end
+            Client->>+API: request
+            API->>DB: query
+            activate DB
+            DB-->>API: rows
+            deactivate DB
+            API-->>-Client: response",
+            &measure,
+        ) else {
+            panic!()
+        };
+        assert_eq!(seq.boxes.len(), 1);
+        assert_eq!(seq.boxes[0].title, "Backend");
+        assert_eq!(seq.boxes[0].style.fill, Some([173, 216, 230]));
+        assert!(seq.boxes[0].rect.0 < seq.lanes[0].x && seq.boxes[0].rect.2 > seq.lanes[1].x);
+        assert_eq!(seq.activations.len(), 2);
+        for &(_, y0, y1) in &seq.activations {
+            assert!(y1 > y0);
+        }
     }
 
     #[test]
