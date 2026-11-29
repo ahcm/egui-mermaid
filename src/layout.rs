@@ -1384,14 +1384,84 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
             }
         }
     }
-    // Barycenter ordering, down and up a few times, keeping subgraphs contiguous.
+    // Barycenter sweeps + adjacent transpose, keeping the minimum-crossing layout
+    // while preserving subgraph contiguity.
+    let mut pos = vec![0usize; total];
     let mut order = vec![0f32; total];
-    for layer in &layers {
-        for (i, &v) in layer.iter().enumerate() {
-            order[v] = i as f32;
+    let sync_pos = |layers: &[Vec<usize>], pos: &mut [usize], order: &mut [f32]| {
+        for layer in layers {
+            for (i, &v) in layer.iter().enumerate() {
+                pos[v] = i;
+                order[v] = i as f32;
+            }
         }
-    }
-    for sweep in 0..6 {
+    };
+    sync_pos(&layers, &mut pos, &mut order);
+    let count_crossings = |layers: &[Vec<usize>], pos: &[usize]| -> usize {
+        let mut total_c = 0;
+        for r in 0..ranks.saturating_sub(1) {
+            let m = layers[r + 1].len();
+            if m < 2 || layers[r].len() < 2 {
+                continue;
+            }
+            let mut bit = vec![0usize; m + 1];
+            let mut seen = 0usize;
+            for &u in &layers[r] {
+                let targets: Vec<usize> = down[u].iter().copied().filter(|&w| all_rank[w] == r + 1).map(|w| pos[w]).collect();
+                for &t in &targets {
+                    let mut idx = t + 1;
+                    let mut le = 0;
+                    while idx > 0 {
+                        le += bit[idx];
+                        idx -= idx & idx.wrapping_neg();
+                    }
+                    total_c += seen - le;
+                }
+                for &t in &targets {
+                    let mut idx = t + 1;
+                    while idx <= m {
+                        bit[idx] += 1;
+                        idx += idx & idx.wrapping_neg();
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        total_c
+    };
+    let pair_delta = |u: usize, v: usize, r: usize, pos: &[usize]| -> (usize, usize) {
+        let mut before = 0usize;
+        let mut after = 0usize;
+        if r > 0 {
+            for &a in up[u].iter().filter(|&&w| all_rank[w] == r - 1) {
+                for &b in up[v].iter().filter(|&&w| all_rank[w] == r - 1) {
+                    if pos[a] > pos[b] {
+                        before += 1;
+                    } else if pos[a] < pos[b] {
+                        after += 1;
+                    }
+                }
+            }
+        }
+        if r + 1 < ranks {
+            for &a in down[u].iter().filter(|&&w| all_rank[w] == r + 1) {
+                for &b in down[v].iter().filter(|&&w| all_rank[w] == r + 1) {
+                    if pos[a] > pos[b] {
+                        before += 1;
+                    } else if pos[a] < pos[b] {
+                        after += 1;
+                    }
+                }
+            }
+        }
+        (before, after)
+    };
+    let mut best_layers = layers.clone();
+    let mut best_crossings = count_crossings(&layers, &pos);
+    for sweep in 0..12 {
+        if best_crossings == 0 {
+            break;
+        }
         let range: Vec<usize> = if sweep % 2 == 0 { (1..ranks).collect() } else { (0..ranks.saturating_sub(1)).rev().collect() };
         for r in range {
             let near = if sweep % 2 == 0 { &up } else { &down };
@@ -1437,10 +1507,41 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
                 layers[r] = raw_key.into_iter().map(|(v, _)| v).collect();
             }
             for (i, &v) in layers[r].iter().enumerate() {
+                pos[v] = i;
                 order[v] = i as f32;
             }
         }
+        // Adjacent transpose pass within identical group memberships.
+        for _ in 0..4 {
+            let mut improved = false;
+            for r in 0..ranks {
+                for i in 0..layers[r].len().saturating_sub(1) {
+                    let (u, v) = (layers[r][i], layers[r][i + 1]);
+                    if node_groups[u] != node_groups[v] {
+                        continue;
+                    }
+                    let (before, after) = pair_delta(u, v, r, &pos);
+                    if after < before {
+                        layers[r].swap(i, i + 1);
+                        pos[v] = i;
+                        pos[u] = i + 1;
+                        order[v] = i as f32;
+                        order[u] = (i + 1) as f32;
+                        improved = true;
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        let c = count_crossings(&layers, &pos);
+        if c < best_crossings {
+            best_crossings = c;
+            best_layers = layers.clone();
+        }
     }
+    layers = best_layers;
     // Subgraph padding in (along, cross) coordinates and rank spans.
     let title_size: Vec<(f32, f32)> = graph.groups.iter().map(|(t, _, _)| measure(t)).collect();
     let a_lo_pad: Vec<f32> = title_size.iter().map(|&(_, th)| if !across && !reverse { GROUP_PAD + th } else { GROUP_PAD }).collect();
@@ -4389,6 +4490,15 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn crossing_minimization_untangles_crossed_bipartite_edges() {
+        // Declared crossed (A1->B2, A2->B1): crossing minimization reorders to 0 crossings.
+        let flow = flow_of("flowchart LR\nA1 --> B2\nA2 --> B1\nA1 --> B1");
+        let (a1, a2, b1, b2) = (node(&flow, "A1").y, node(&flow, "A2").y, node(&flow, "B1").y, node(&flow, "B2").y);
+        // Either A1<A2 with B2<B1 or A2<A1 with B1<B2 avoids crossing A1->B2 and A2->B1.
+        assert!((a1 < a2 && b2 < b1) || (a2 < a1 && b1 < b2), "crossed: A=({a1},{a2}) B=({b1},{b2})");
     }
 
     #[test]
