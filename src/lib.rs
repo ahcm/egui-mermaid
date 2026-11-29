@@ -5,6 +5,10 @@
 
 pub mod layout;
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
 pub use layout::split;
 use layout::{CommitKind, Diagram, Flow, Gantt, Git, Head, Journey, Line, Pie, Sequence, Shape, Step};
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2, epaint::PathShape};
@@ -39,26 +43,54 @@ pub fn parse(ui: &egui::Ui, source: &str) -> Diagram {
     layout::parse(source, &measure)
 }
 
-/// Draws `source` at up to its natural size, scaled down to the available
-/// width (to 60 %, then it scrolls horizontally). Draws nothing and returns
-/// the kind for one outside [`SUPPORTED`].
-pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String> {
-    let diagram = parse(ui, source);
-    let size = match &diagram {
+/// Per-context layout cache so hover/scroll repaints skip re-parsing and layout.
+#[derive(Clone, Default)]
+struct LayoutCache(Arc<Mutex<HashMap<u64, (String, Arc<Diagram>, (f32, f32))>>>);
+
+fn cached(ui: &egui::Ui, source: &str) -> (Arc<Diagram>, (f32, f32)) {
+    let mut hasher = DefaultHasher::new();
+    source.hash(&mut hasher);
+    let key = hasher.finish();
+    let cache = ui.data_mut(|d| d.get_temp_mut_or_default::<LayoutCache>(egui::Id::NULL.with("egui_mermaid_cache")).clone());
+    if let Ok(map) = cache.0.lock()
+        && let Some((src, diag, size)) = map.get(&key)
+        && src == source
+    {
+        return (Arc::clone(diag), *size);
+    }
+    let diag = Arc::new(parse(ui, source));
+    let size = match diag.as_ref() {
         Diagram::Flow(f) => f.size,
         Diagram::Sequence(s) => s.size,
         Diagram::Pie(p) => pie_size(ui, p),
         Diagram::Gantt(g) => g.size,
         Diagram::Journey(j) => j.size,
         Diagram::Git(g) => g.size,
-        Diagram::Unsupported(kind) => return Err(kind.clone()),
+        Diagram::Unsupported(_) => (0.0, 0.0),
     };
+    if let Ok(mut map) = cache.0.lock() {
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(key, (source.to_string(), Arc::clone(&diag), size));
+    }
+    (diag, size)
+}
+
+/// Draws `source` at up to its natural size, scaled down to the available
+/// width (to 60 %, then it scrolls horizontally). Draws nothing and returns
+/// the kind for one outside [`SUPPORTED`].
+pub fn diagram(ui: &mut egui::Ui, source: &str) -> Result<egui::Response, String> {
+    let (diagram, size) = cached(ui, source);
+    if let Diagram::Unsupported(kind) = diagram.as_ref() {
+        return Err(kind.clone());
+    }
     let available = ui.available_width().max(100.0);
     let scale = (available / size.0).clamp(0.6, 1.0);
     let output = egui::ScrollArea::horizontal().id_salt(("diagram", ui.next_auto_id())).show(ui, |ui| {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(size.0 * scale, size.1 * scale), egui::Sense::hover());
         let canvas = Canvas { painter: ui.painter_at(rect), origin: rect.min, scale, visuals: ui.visuals().clone() };
-        match &diagram {
+        match diagram.as_ref() {
             Diagram::Flow(f) => canvas.flow(f),
             Diagram::Sequence(s) => canvas.sequence(s),
             Diagram::Pie(p) => canvas.pie(p),

@@ -68,3 +68,13 @@ fn pie_chart_expands_for_long_legend_labels() {
     });
     h.run();
 }
+
+#[test]
+fn diagram_caches_layout_across_frames() {
+    let mut h = egui_kittest::Harness::builder().with_size(egui::Vec2::new(600.0, 300.0)).build_ui(|ui| {
+        let r = egui_mermaid::diagram(ui, "flowchart LR\nA --> B").unwrap();
+        assert!(r.rect.width() > 0.0);
+    });
+    h.run();
+    h.run();
+}
