@@ -241,11 +241,23 @@ impl Canvas {
     }
 
     fn flow(&self, flow: &Flow) {
+        let rgb = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+        let contrast = |[r, g, b]: [u8; 3]| {
+            if 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 150.0 {
+                Color32::from_rgb(24, 24, 24)
+            } else {
+                Color32::WHITE
+            }
+        };
         for group in &flow.groups {
             let rect = self.rect(group.rect);
             let tint = if self.visuals.dark_mode { Color32::from_white_alpha(6) } else { Color32::from_black_alpha(8) };
-            self.painter.rect(rect, 4.0, tint, Stroke::new(1.0_f32, self.line()), egui::StrokeKind::Inside);
-            self.text(rect.left_top() + Vec2::new(6.0, 3.0), Align2::LEFT_TOP, &group.title);
+            let fill = group.style.fill.map(rgb).unwrap_or(tint);
+            let border = group.style.stroke.map(rgb).unwrap_or_else(|| self.line());
+            let title_ink = group.style.color.map(rgb).or_else(|| group.style.fill.map(contrast)).unwrap_or_else(|| self.ink());
+            self.painter.rect(rect, 4.0, fill, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+            let galley = self.painter.layout(group.title.clone(), self.font(), title_ink, f32::INFINITY);
+            self.painter.galley(rect.left_top() + Vec2::new(6.0, 3.0), galley, title_ink);
         }
         for edge in &flow.edges {
             if edge.line == Line::Invisible {
@@ -279,29 +291,31 @@ impl Canvas {
                 self.tag(self.at(edge.label_at), &edge.label);
             }
         }
-        let stroke = Stroke::new(1.4_f32, self.edge());
         for node in &flow.nodes {
+            let fill = node.style.fill.map(rgb).unwrap_or_else(|| self.fill());
+            let stroke = Stroke::new(1.4_f32, node.style.stroke.map(rgb).unwrap_or_else(|| self.edge()));
+            let ink = node.style.color.map(rgb).or_else(|| node.style.fill.map(contrast)).unwrap_or_else(|| self.ink());
             let c = self.at((node.x, node.y));
             let (w, h) = (node.w * self.scale / 2.0, node.h * self.scale / 2.0);
             let rect = Rect::from_center_size(c, Vec2::new(2.0 * w, 2.0 * h));
-            let polygon = |points: Vec<Pos2>| egui::Shape::convex_polygon(points, self.fill(), stroke);
+            let polygon = |points: Vec<Pos2>| egui::Shape::convex_polygon(points, fill, stroke);
             match node.shape {
                 Shape::Rect => {
-                    self.painter.rect(rect, 2.0, self.fill(), stroke, egui::StrokeKind::Inside);
+                    self.painter.rect(rect, 2.0, fill, stroke, egui::StrokeKind::Inside);
                 }
                 Shape::Round => {
-                    self.painter.rect(rect, 8.0 * self.scale, self.fill(), stroke, egui::StrokeKind::Inside);
+                    self.painter.rect(rect, 8.0 * self.scale, fill, stroke, egui::StrokeKind::Inside);
                 }
                 Shape::Stadium => {
-                    self.painter.rect(rect, h, self.fill(), stroke, egui::StrokeKind::Inside);
+                    self.painter.rect(rect, h, fill, stroke, egui::StrokeKind::Inside);
                 }
                 Shape::Cylinder => {
-                    self.painter.rect(rect, (h * 0.5).min(10.0), self.fill(), stroke, egui::StrokeKind::Inside);
+                    self.painter.rect(rect, (h * 0.5).min(10.0), fill, stroke, egui::StrokeKind::Inside);
                     let top = rect.top() + (h * 0.4).min(8.0);
                     self.painter.line_segment([Pos2::new(rect.left(), top), Pos2::new(rect.right(), top)], stroke);
                 }
                 Shape::Circle => {
-                    self.painter.circle(c, w, self.fill(), stroke);
+                    self.painter.circle(c, w, fill, stroke);
                 }
                 Shape::Diamond => {
                     self.painter.add(polygon(vec![c - Vec2::new(0.0, h), c + Vec2::new(w, 0.0), c + Vec2::new(0.0, h), c - Vec2::new(w, 0.0)]));
@@ -327,18 +341,18 @@ impl Canvas {
                     ]));
                 }
                 Shape::Dot => {
-                    self.painter.circle_filled(c, 7.0 * self.scale, self.ink());
+                    self.painter.circle_filled(c, 7.0 * self.scale, node.style.fill.map(rgb).unwrap_or(ink));
                 }
             }
             if !node.label.is_empty() {
                 let lines = node.label.lines().count().max(1);
                 let centered = node.rule == 0 && lines > 1;
                 let galley = if centered {
-                    let mut job = egui::text::LayoutJob::simple(node.label.clone(), self.font(), self.ink(), f32::INFINITY);
+                    let mut job = egui::text::LayoutJob::simple(node.label.clone(), self.font(), ink, f32::INFINITY);
                     job.halign = egui::Align::Center;
                     self.painter.layout_job(job)
                 } else {
-                    self.painter.layout(node.label.clone(), self.font(), self.ink(), f32::INFINITY)
+                    self.painter.layout(node.label.clone(), self.font(), ink, f32::INFINITY)
                 };
                 let center = if node.shape == Shape::Cylinder { c + Vec2::new(0.0, 3.0 * self.scale) } else { c };
                 let at = Align2::CENTER_CENTER.anchor_size(center, galley.size());
@@ -347,7 +361,7 @@ impl Canvas {
                     self.painter.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], stroke);
                 }
                 let pos = if centered { Pos2::new(center.x, at.top()) } else { at.min };
-                self.painter.galley(pos, galley, self.ink());
+                self.painter.galley(pos, galley, ink);
             }
         }
     }

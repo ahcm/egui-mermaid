@@ -54,6 +54,43 @@ pub enum Head {
     Cross,
 }
 
+/// Optional RGB colours applied via `classDef`, `class`, `style`, or `:::class`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Style {
+    pub fill: Option<[u8; 3]>,
+    pub stroke: Option<[u8; 3]>,
+    pub color: Option<[u8; 3]>,
+}
+
+impl Style {
+    fn merge(&mut self, other: Style) {
+        if other.fill.is_some() {
+            self.fill = other.fill;
+        }
+        if other.stroke.is_some() {
+            self.stroke = other.stroke;
+        }
+        if other.color.is_some() {
+            self.color = other.color;
+        }
+    }
+}
+
+fn parse_style(css: &str) -> Style {
+    let mut style = Style::default();
+    for decl in css.split([',', ';']) {
+        let Some((name, value)) = decl.split_once(':') else { continue };
+        let value = value.trim();
+        match name.trim() {
+            "fill" => style.fill = css_color(value),
+            "stroke" => style.stroke = css_color(value),
+            "color" => style.color = css_color(value),
+            _ => {}
+        }
+    }
+    style
+}
+
 #[derive(Debug)]
 pub struct Node {
     pub id: String,
@@ -67,6 +104,7 @@ pub struct Node {
     /// Label lines above a dividing line (a class's name over its
     /// members); 0 for none.
     pub rule: usize,
+    pub style: Style,
 }
 
 #[derive(Debug)]
@@ -84,6 +122,7 @@ pub struct Edge {
 pub struct Group {
     pub title: String,
     pub rect: (f32, f32, f32, f32),
+    pub style: Style,
 }
 
 #[derive(Debug)]
@@ -420,6 +459,8 @@ struct Graph {
     nodes: Vec<(String, String, Shape)>,
     /// Fixed (width, height) overrides for collapsed subgraphs, parallel to `nodes`.
     fixed: Vec<Option<(f32, f32)>>,
+    /// Per-node style overrides, parallel to `nodes`.
+    node_styles: Vec<Style>,
     /// From, to, label, line, head, both.
     edges: Vec<(usize, usize, String, Line, Head, bool)>,
     /// Edges with at least one subgraph endpoint.
@@ -428,6 +469,8 @@ struct Graph {
     groups: Vec<(String, Vec<usize>, Option<usize>)>,
     /// Optional local direction per group, parallel to `groups`.
     group_dirs: Vec<Option<String>>,
+    /// Per-group style overrides, parallel to `groups`.
+    group_styles: Vec<Style>,
 }
 
 impl Graph {
@@ -465,13 +508,13 @@ const SHAPES: [(&str, &str, Shape); 12] = [
     (">", "]", Shape::Slant),
 ];
 
-/// One node at the start of `text`: its id, label and shape if given, and
-/// what follows.
-fn node_at(text: &str) -> Option<(String, Option<String>, Option<Shape>, &str)> {
+/// One node at the start of `text`: its id, label, shape and `:::class` if
+/// given, and what follows.
+fn node_at(text: &str) -> Option<(String, Option<String>, Option<Shape>, Option<String>, &str)> {
     let text = text.trim_start();
     // `[*]` is a state diagram's start or end.
     if let Some(rest) = text.strip_prefix("[*]") {
-        return Some(("[*]".into(), None, None, rest));
+        return Some(("[*]".into(), None, None, None, rest));
     }
     // Letters, digits, `_`, and internal `-` (so `--`, `->`, `-.` stay edges).
     let mut end = 0;
@@ -506,10 +549,15 @@ fn node_at(text: &str) -> Option<(String, Option<String>, Option<Shape>, &str)> 
         }
     }
     // `:::class` after a node styles it.
+    let mut class = None;
     if let Some(after) = rest.strip_prefix(":::") {
-        rest = after.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '-');
+        let len = after.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).unwrap_or(after.len());
+        if len > 0 {
+            class = Some(after[..len].to_string());
+        }
+        rest = &after[len..];
     }
-    Some((id.to_string(), found.0, found.1, rest))
+    Some((id.to_string(), found.0, found.1, class, rest))
 }
 
 /// An edge operator at the start of `text`: its label, line, head, whether
@@ -587,12 +635,42 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
     let mut open: Vec<usize> = Vec::new();
     let mut group_ids: Vec<String> = Vec::new();
     let mut explicit: Vec<bool> = Vec::new();
+    let mut class_defs: Vec<(String, Style)> = Vec::new();
+    let mut id_classes: Vec<(String, String)> = Vec::new();
+    let mut id_styles: Vec<(String, Style)> = Vec::new();
     let (mut starts, mut ends) = (0, 0);
     let mut direction = direction.to_string();
     for statement in lines.iter().flat_map(|l| statements(l)) {
         let word = statement.split_whitespace().next().unwrap_or("");
         match word {
-            "classDef" | "class" | "style" | "click" | "linkStyle" | "note" | "--" => continue,
+            "click" | "linkStyle" | "note" | "--" => continue,
+            "classDef" => {
+                let rest = statement[word.len()..].trim();
+                if let Some((names, css)) = rest.split_once(char::is_whitespace) {
+                    let style = parse_style(css.trim());
+                    for name in names.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        class_defs.push((name.to_string(), style));
+                    }
+                }
+                continue;
+            }
+            "class" => {
+                let rest = statement[word.len()..].trim();
+                if let Some((ids, class)) = rest.split_once(char::is_whitespace) {
+                    let class = class.trim();
+                    for id in ids.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        id_classes.push((id.to_string(), class.to_string()));
+                    }
+                }
+                continue;
+            }
+            "style" => {
+                let rest = statement[word.len()..].trim();
+                if let Some((id, css)) = rest.split_once(char::is_whitespace) {
+                    id_styles.push((id.trim().to_string(), parse_style(css.trim())));
+                }
+                continue;
+            }
             "direction" => {
                 let d = statement.split_whitespace().nth(1).unwrap_or("TB").to_string();
                 if let Some(&g) = open.last() {
@@ -654,7 +732,10 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
         let mut pending: Option<(String, Line, Head, bool)> = None;
         loop {
             let mut group = Vec::new();
-            while let Some((id, text, shape, after)) = node_at(rest) {
+            while let Some((id, text, shape, class, after)) = node_at(rest) {
+                if let Some(c) = class {
+                    id_classes.push((id.clone(), c));
+                }
                 let has_explicit = id == "[*]" || text.is_some() || shape.is_some();
                 let at = if id == "[*]" {
                     // A start where it begins an edge, an end where one arrives.
@@ -744,6 +825,26 @@ fn flow(lines: &[&str], direction: &str, states: bool, measure: Measure) -> Flow
         }
         graph.edges = node_edges;
     }
+    let resolve_style = |id: &str| -> Style {
+        let mut style = Style::default();
+        for (target, class_name) in &id_classes {
+            if target == id {
+                for (name, def) in &class_defs {
+                    if name == class_name {
+                        style.merge(*def);
+                    }
+                }
+            }
+        }
+        for (target, direct) in &id_styles {
+            if target == id {
+                style.merge(*direct);
+            }
+        }
+        style
+    };
+    graph.node_styles = graph.nodes.iter().map(|(id, _, _)| resolve_style(id)).collect();
+    graph.group_styles = group_ids.iter().map(|id| resolve_style(id)).collect();
     layout(graph, &direction, measure)
 }
 
@@ -1318,7 +1419,17 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         .map(|(v, (id, text, shape))| {
             let (x, y) = place(along[v], cross[v]);
             let (w, h) = if across { (sizes[v].1, sizes[v].0) } else { sizes[v] };
-            Node { id: id.clone(), label: text.clone(), shape: *shape, x, y, w, h, rule: 0 }
+            Node {
+                id: id.clone(),
+                label: text.clone(),
+                shape: *shape,
+                x,
+                y,
+                w,
+                h,
+                rule: 0,
+                style: graph.node_styles.get(v).copied().unwrap_or_default(),
+            }
         })
         .collect();
     // How far from its centre an edge may leave a node's face towards the
@@ -1454,7 +1565,11 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         .iter()
         .enumerate()
         .filter(|&(g, _)| active[g])
-        .map(|(g, (title, _, _))| Group { title: title.clone(), rect: group_rects[g] })
+        .map(|(g, (title, _, _))| Group {
+            title: title.clone(),
+            rect: group_rects[g],
+            style: graph.group_styles.get(g).copied().unwrap_or_default(),
+        })
         .collect();
     place_edge_labels(&mut edges, &nodes, &groups, across, measure);
     let (mut w, mut h) = if across { (length, width) } else { (width, length) };
@@ -1654,6 +1769,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
     }
     struct Collapsed {
         title: String,
+        style: Style,
         proxy_id: String,
         sub_flow: Flow,
         box_origin: (f32, f32),
@@ -1667,6 +1783,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
             sub_node[v] = Some(sub.nodes.len());
             sub.nodes.push(graph.nodes[v].clone());
             sub.fixed.push(graph.fixed.get(v).copied().flatten());
+            sub.node_styles.push(graph.node_styles.get(v).copied().unwrap_or_default());
         }
         let mut sub_group = vec![None; ng];
         for h in 0..ng {
@@ -1676,6 +1793,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
                 let parent = graph.groups[h].2.and_then(|p| if p == g { None } else { sub_group[p] });
                 sub.groups.push((graph.groups[h].0.clone(), members, parent));
                 sub.group_dirs.push(graph.group_dirs.get(h).cloned().flatten());
+                sub.group_styles.push(graph.group_styles.get(h).copied().unwrap_or_default());
             }
         }
         for (a, b, text, line, head, both) in &graph.edges {
@@ -1726,6 +1844,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
         let by1 = cy1 + GROUP_PAD;
         collapsed.push(Collapsed {
             title: graph.groups[g].0.clone(),
+            style: graph.group_styles.get(g).copied().unwrap_or_default(),
             proxy_id: format!("\0group{g}"),
             sub_flow,
             box_origin: (bx0, by0),
@@ -1739,6 +1858,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
             parent_node[v] = Some(parent.nodes.len());
             parent.nodes.push(graph.nodes[v].clone());
             parent.fixed.push(graph.fixed.get(v).copied().flatten());
+            parent.node_styles.push(graph.node_styles.get(v).copied().unwrap_or_default());
         }
     }
     let mut proxy_node = Vec::with_capacity(collapsed.len());
@@ -1746,6 +1866,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
         proxy_node.push(parent.nodes.len());
         parent.nodes.push((c.proxy_id.clone(), String::new(), Shape::Rect));
         parent.fixed.push(Some(c.box_size));
+        parent.node_styles.push(Style::default());
     }
     let mut parent_group = vec![None; ng];
     for h in 0..ng {
@@ -1764,6 +1885,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
             let p = graph.groups[h].2.and_then(|p| parent_group[p]);
             parent.groups.push((graph.groups[h].0.clone(), members, p));
             parent.group_dirs.push(graph.group_dirs.get(h).cloned().flatten());
+            parent.group_styles.push(graph.group_styles.get(h).copied().unwrap_or_default());
         }
     }
     // Cross-boundary edges targeting an internal node of a collapsed subgraph
@@ -1855,7 +1977,7 @@ fn layout_with_local_directions(graph: Graph, direction: &str, selected: &[(usiz
         let rect = (rx0, ry0, rx0 + c.box_size.0, ry0 + c.box_size.1);
         collapsed_rects[ci] = rect;
         let (dx, dy) = (rx0 - c.box_origin.0, ry0 - c.box_origin.1);
-        flow.groups.push(Group { title: c.title, rect });
+        flow.groups.push(Group { title: c.title, rect, style: c.style });
         for mut g in c.sub_flow.groups {
             g.rect = (g.rect.0 + dx, g.rect.1 + dy, g.rect.2 + dx, g.rect.3 + dy);
             flow.groups.push(g);
@@ -2208,6 +2330,23 @@ fn css_color(text: &str) -> Option<[u8; 3]> {
         ("orange", [255, 165, 0]),
         ("yellow", [255, 255, 0]),
         ("purple", [128, 0, 128]),
+        ("cyan", [0, 255, 255]),
+        ("magenta", [255, 0, 255]),
+        ("pink", [255, 192, 203]),
+        ("teal", [0, 128, 128]),
+        ("navy", [0, 0, 128]),
+        ("gold", [255, 215, 0]),
+        ("coral", [255, 127, 80]),
+        ("indigo", [75, 0, 130]),
+        ("violet", [238, 130, 238]),
+        ("brown", [165, 42, 42]),
+        ("lightgray", [211, 211, 211]),
+        ("lightgrey", [211, 211, 211]),
+        ("darkgray", [169, 169, 169]),
+        ("darkgrey", [169, 169, 169]),
+        ("lightblue", [173, 216, 230]),
+        ("lightgreen", [144, 238, 144]),
+        ("lightyellow", [255, 255, 224]),
     ];
     if let Some((_, rgb)) = named.iter().find(|(n, _)| text.eq_ignore_ascii_case(n)) {
         return Some(*rgb);
@@ -3266,6 +3405,24 @@ mod tests {
 
     fn node<'f>(flow: &'f Flow, id: &str) -> &'f Node {
         flow.nodes.iter().find(|n| n.id == id).unwrap()
+    }
+
+    #[test]
+    fn flowchart_classdef_style_and_inline_class_apply_colors() {
+        let flow = flow_of(
+            "flowchart LR
+            classDef warn fill:#fff3cd,stroke:#856404,color:#222
+            classDef db fill:lightblue
+            subgraph Data
+                A[API]:::warn --> B[(DB)]
+            end
+            class B db
+            style B stroke:#00f
+            style Data fill:#eef,stroke:#88a",
+        );
+        assert_eq!(node(&flow, "A").style, Style { fill: Some([255, 243, 205]), stroke: Some([133, 100, 4]), color: Some([34, 34, 34]) });
+        assert_eq!(node(&flow, "B").style, Style { fill: Some([173, 216, 230]), stroke: Some([0, 0, 255]), color: None });
+        assert_eq!(flow.groups[0].style, Style { fill: Some([238, 238, 255]), stroke: Some([136, 136, 170]), color: None });
     }
 
     #[test]
