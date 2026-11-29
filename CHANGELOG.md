@@ -13,6 +13,11 @@
   `mermaid` info strings with trailing attributes.
 - Add `timeline`, `quadrantChart`, `xychart-beta` (`xychart`), and `kanban`
   diagrams.
+- Layout: start cycle-removal DFS from source nodes, tighten ranks by moving
+  tight blocks to minimize edge span, track minimum-crossing layer orderings
+  with an adjacent-transpose pass, balance cross coordinates via Pool Adjacent
+  Violators with aligned dummy chains, spread edge ports evenly across node
+  faces, and round polyline bends with quadratic Bézier curves.
 
 ## 0.1.4
 

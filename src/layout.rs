@@ -1514,15 +1514,15 @@ fn layout(graph: Graph, direction: &str, measure: Measure) -> Flow {
         // Adjacent transpose pass within identical group memberships.
         for _ in 0..4 {
             let mut improved = false;
-            for r in 0..ranks {
-                for i in 0..layers[r].len().saturating_sub(1) {
-                    let (u, v) = (layers[r][i], layers[r][i + 1]);
+            for (r, layer) in layers.iter_mut().enumerate() {
+                for i in 0..layer.len().saturating_sub(1) {
+                    let (u, v) = (layer[i], layer[i + 1]);
                     if node_groups[u] != node_groups[v] {
                         continue;
                     }
                     let (before, after) = pair_delta(u, v, r, &pos);
                     if after < before {
-                        layers[r].swap(i, i + 1);
+                        layer.swap(i, i + 1);
                         pos[v] = i;
                         pos[u] = i + 1;
                         order[v] = i as f32;
